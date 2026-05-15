@@ -193,6 +193,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func createMenu(for type: String) -> NSMenu {
         let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openSettings), keyEquivalent: ","))
+        menu.addItem(NSMenuItem.separator())
         if type == "HDD" {
             menu.addItem(NSMenuItem(title: "Quit", action: #selector(quitHDD), keyEquivalent: ""))
         } else {
