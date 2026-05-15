@@ -12,7 +12,6 @@ struct HDDTrackerApp: App {
     }
 }
 
-// Formatter to handle the numeric inputs gracefully
 class GBFormatter: NumberFormatter {
     override init() {
         super.init()
@@ -30,94 +29,192 @@ struct SettingsView: View {
     @AppStorage("thresholdWarning") private var thresholdWarning: Double = 20.0
     @AppStorage("thresholdCritical") private var thresholdCritical: Double = 5.0
     
+    @AppStorage("ramThresholdWarning") private var ramThresholdWarning: Double = 4.0
+    @AppStorage("ramThresholdCritical") private var ramThresholdCritical: Double = 1.5
+    
+    @AppStorage("showHDDIndicator") private var showHDDIndicator: Bool = true
+    @AppStorage("showRAMIndicator") private var showRAMIndicator: Bool = true
+
     private let formatter = GBFormatter()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Storage Thresholds (GB)")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 15) {
             
-            VStack(alignment: .leading, spacing: 15) {
+            // Visibility Toggles
+            Text("Active Indicators")
+                .font(.headline)
+            HStack {
+                Toggle("Show HDD", isOn: $showHDDIndicator)
+                Spacer()
+                Toggle("Show RAM", isOn: $showRAMIndicator)
+            }
+            .padding(.horizontal, 5)
+            
+            Divider()
+            
+            // HDD Settings
+            Text("HDD Thresholds (Available GB)")
+                .font(.headline)
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Image(systemName: "circle.fill").foregroundColor(.yellow)
-                    Text("Warning (Yellow Limit):")
+                    Circle().fill(Color.yellow).frame(width: 10, height: 10)
+                    Text("Warning:")
                     Spacer()
                     TextField("GB", value: $thresholdWarning, formatter: formatter)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 70)
                         .multilineTextAlignment(.trailing)
-                    Text("GB")
                 }
-                
                 HStack {
-                    Image(systemName: "circle.fill").foregroundColor(.red)
-                    Text("Critical (Red Alarm Limit):")
+                    Circle().fill(Color.red).frame(width: 10, height: 10)
+                    Text("Critical:")
                     Spacer()
                     TextField("GB", value: $thresholdCritical, formatter: formatter)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 70)
                         .multilineTextAlignment(.trailing)
-                    Text("GB")
                 }
             }
             .padding(.horizontal, 5)
             
             Divider()
             
-            VStack(alignment: .leading, spacing: 8) {
-                Text("• Icon stays Green when space is above the Warning threshold.")
-                Text("• OS Notification automatically triggers when it hits Critical.")
+            // RAM Settings
+            Text("RAM Thresholds (Available GB)")
+                .font(.headline)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Circle().fill(Color.yellow).frame(width: 10, height: 10)
+                    Text("Warning:")
+                    Spacer()
+                    TextField("GB", value: $ramThresholdWarning, formatter: formatter)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 70)
+                        .multilineTextAlignment(.trailing)
+                }
+                HStack {
+                    Circle().fill(Color.red).frame(width: 10, height: 10)
+                    Text("Critical:")
+                    Spacer()
+                    TextField("GB", value: $ramThresholdCritical, formatter: formatter)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 70)
+                        .multilineTextAlignment(.trailing)
+                }
             }
-            .font(.caption)
-            .foregroundColor(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 5)
+            
         }
-        .padding(25)
-        .frame(width: 420, height: 240)
+        .padding(20)
+        .frame(width: 420, height: 420)
     }
 }
 
 // MARK: - Main Application Delegate
 class AppDelegate: NSObject, NSApplicationDelegate {
-    var statusItem: NSStatusItem!
+    var hddStatusItem: NSStatusItem?
+    var ramStatusItem: NSStatusItem?
+    
+    var hddTimer: Timer?
+    var ramTimer: Timer?
+    
     var settingsWindow: NSWindow?
-    var lastAlertTime: Date?
+    
+    var lastAlertTimeHDD: Date?
+    var lastAlertTimeRAM: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Register default UserDefaults in case they are not set yet
         UserDefaults.standard.register(defaults: [
             "thresholdWarning": 20.0,
-            "thresholdCritical": 5.0
+            "thresholdCritical": 5.0,
+            "ramThresholdWarning": 4.0, // Proposed default based on 24GB total RAM
+            "ramThresholdCritical": 1.5,
+            "showHDDIndicator": true,
+            "showRAMIndicator": true
         ])
         
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
-            if let error = error {
-                print("Notification authorization error: \(error)")
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+
+        setupStatusItems()
+        startTimers()
+        
+        // Initial checks
+        checkDiskSpace()
+        checkMemory()
+        
+        // Observer for settings change
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: UserDefaults.didChangeNotification, object: nil)
+    }
+    
+    @objc func settingsChanged() {
+        setupStatusItems()
+        checkDiskSpace()
+        checkMemory()
+    }
+
+    func setupStatusItems() {
+        let showHDD = UserDefaults.standard.bool(forKey: "showHDDIndicator")
+        let showRAM = UserDefaults.standard.bool(forKey: "showRAMIndicator")
+        
+        if showHDD {
+            if hddStatusItem == nil {
+                hddStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                hddStatusItem?.menu = createMenu()
+                hddStatusItem?.button?.title = "HDD: -- GB"
+            }
+        } else {
+            if let item = hddStatusItem {
+                NSStatusBar.system.removeStatusItem(item)
+                hddStatusItem = nil
             }
         }
-
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         
-        if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "internaldrive", accessibilityDescription: "HDD")
-            button.title = " -- GB"
-            
-            let menu = NSMenu()
-            menu.addItem(NSMenuItem(title: "Check Now", action: #selector(checkDiskSpace), keyEquivalent: "r"))
-            menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openSettings), keyEquivalent: ","))
-            menu.addItem(NSMenuItem.separator())
-            menu.addItem(NSMenuItem(title: "Quit HDD Tracker", action: #selector(quitApp), keyEquivalent: "q"))
-            
-            statusItem.menu = menu
+        if showRAM {
+            if ramStatusItem == nil {
+                ramStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                ramStatusItem?.menu = createMenu()
+                ramStatusItem?.button?.title = "RAM: -- GB"
+            }
+        } else {
+            if let item = ramStatusItem {
+                NSStatusBar.system.removeStatusItem(item)
+                ramStatusItem = nil
+            }
         }
         
-        // 5 minute polling
-        Timer.scheduledTimer(timeInterval: 300.0, target: self, selector: #selector(checkDiskSpaceTimer), userInfo: nil, repeats: true)
-        
+        // Ensure at least one way to quit if both indicators are disabled
+        if !showHDD && !showRAM {
+            if hddStatusItem == nil {
+                hddStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                hddStatusItem?.menu = createMenu()
+                hddStatusItem?.button?.title = "⚠️ Tracker (All Hidden)"
+            }
+        }
+    }
+
+    func createMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Check Now", action: #selector(manualCheck), keyEquivalent: "r"))
+        menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openSettings), keyEquivalent: ","))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Quit System Tracker", action: #selector(quitApp), keyEquivalent: "q"))
+        return menu
+    }
+    
+    @objc func manualCheck() {
         checkDiskSpace()
+        checkMemory()
+    }
+
+    func startTimers() {
+        hddTimer?.invalidate()
+        ramTimer?.invalidate()
         
-        // Observers so if user changes settings, it live updates the icon
-        NotificationCenter.default.addObserver(self, selector: #selector(checkDiskSpace), name: UserDefaults.didChangeNotification, object: nil)
+        // HDD: 5 minutes
+        hddTimer = Timer.scheduledTimer(timeInterval: 300.0, target: self, selector: #selector(checkDiskSpace), userInfo: nil, repeats: true)
+        
+        // RAM: 5 seconds
+        ramTimer = Timer.scheduledTimer(timeInterval: 5.0, target: self, selector: #selector(checkMemory), userInfo: nil, repeats: true)
     }
 
     @objc func quitApp() {
@@ -128,15 +225,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsWindow == nil {
             let view = SettingsView()
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 420, height: 240),
+                contentRect: NSRect(x: 0, y: 0, width: 420, height: 420),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false)
             window.center()
-            window.setFrameAutosaveName("HDDSettingsWindow")
+            window.setFrameAutosaveName("SystemTrackerSettingsWindow")
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: view)
-            window.title = "HDD Tracker Settings"
+            window.title = "System Tracker Settings"
             window.level = .floating
             settingsWindow = window
         }
@@ -144,61 +241,99 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    @objc func checkDiskSpaceTimer() {
-        checkDiskSpace()
-    }
+    // MARK: - Hardware Checks
 
     @objc func checkDiskSpace() {
+        guard UserDefaults.standard.bool(forKey: "showHDDIndicator") else { return }
+        
         let fileURL = URL(fileURLWithPath: "/")
         do {
             let values = try fileURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             let rawCapacity = values.volumeAvailableCapacityForImportantUsage ?? 0
-            let gbAvailable = Double(rawCapacity) / 1_000_000_000.0 // Apple uses base-10 GB
+            let gbAvailable = Double(rawCapacity) / 1_000_000_000.0 // Base-10 GB
             
             DispatchQueue.main.async {
-                self.updateUI(gbAvailable: gbAvailable)
+                self.updateUI(for: self.hddStatusItem, type: "HDD", gbAvailable: gbAvailable, warningKey: "thresholdWarning", criticalKey: "thresholdCritical")
             }
         } catch {
             print("Disk read error: \(error)")
         }
     }
-
-    func updateUI(gbAvailable: Double) {
-        guard let button = statusItem.button else { return }
+    
+    @objc func checkMemory() {
+        guard UserDefaults.standard.bool(forKey: "showRAMIndicator") else { return }
         
-        button.title = String(format: " %.1f GB", gbAvailable)
-        
-        // Pull thresholds from User Defaults
-        let thresholdWarning = UserDefaults.standard.double(forKey: "thresholdWarning")
-        let thresholdCritical = UserDefaults.standard.double(forKey: "thresholdCritical")
-        
-        var iconColor: NSColor = .systemGreen
-        
-        if gbAvailable <= thresholdCritical {
-            iconColor = .systemRed
-            sendNotification(gbAvailable: gbAvailable)
-        } else if gbAvailable <= thresholdWarning {
-            iconColor = .systemYellow
+        let gbAvailable = getAvailableMemoryInGB()
+        DispatchQueue.main.async {
+            self.updateUI(for: self.ramStatusItem, type: "RAM", gbAvailable: gbAvailable, warningKey: "ramThresholdWarning", criticalKey: "ramThresholdCritical")
         }
-        
-        let config = NSImage.SymbolConfiguration(hierarchicalColor: iconColor)
-        let icon = NSImage(systemSymbolName: "internaldrive.fill", accessibilityDescription: "HDD")?.withSymbolConfiguration(config)
-        button.image = icon
     }
     
-    func sendNotification(gbAvailable: Double) {
-        if let last = lastAlertTime, Date().timeIntervalSince(last) < 3600 { return }
+    func getAvailableMemoryInGB() -> Double {
+        var vmStats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+        
+        let result = withUnsafeMutablePointer(to: &vmStats) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+            }
+        }
+        
+        if result == KERN_SUCCESS {
+            let pageSize = Double(vm_kernel_page_size)
+            // Available memory = free + inactive
+            let free = Double(vmStats.free_count) * pageSize
+            let inactive = Double(vmStats.inactive_count) * pageSize
+            let available = free + inactive
+            return available / 1_000_000_000.0 // Base-10 GB
+        }
+        return 0
+    }
+
+    func updateUI(for statusItem: NSStatusItem?, type: String, gbAvailable: Double, warningKey: String, criticalKey: String) {
+        guard let button = statusItem?.button else { return }
+        
+        let warning = UserDefaults.standard.double(forKey: warningKey)
+        let critical = UserDefaults.standard.double(forKey: criticalKey)
+        
+        var textColor: NSColor = .labelColor
+        
+        if gbAvailable <= critical {
+            textColor = .systemRed
+            sendNotification(type: type, gbAvailable: gbAvailable)
+        } else if gbAvailable <= warning {
+            textColor = .systemYellow
+        }
+        
+        let text = String(format: "\(type): %.1f GB", gbAvailable)
+        
+        // Create attributed string to color the text
+        let attributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: textColor,
+            .font: NSFont.menuBarFont(ofSize: 0)
+        ]
+        
+        button.attributedTitle = NSAttributedString(string: text, attributes: attributes)
+        button.image = nil // Ensure no icons are shown
+    }
+    
+    func sendNotification(type: String, gbAvailable: Double) {
+        let now = Date()
+        
+        if type == "HDD" {
+            if let last = lastAlertTimeHDD, now.timeIntervalSince(last) < 3600 { return }
+            lastAlertTimeHDD = now
+        } else if type == "RAM" {
+            if let last = lastAlertTimeRAM, now.timeIntervalSince(last) < 3600 { return }
+            lastAlertTimeRAM = now
+        }
         
         let content = UNMutableNotificationContent()
-        content.title = "Critical Storage Warning"
-        content.body = String(format: "Your primary volume has dropped to %.1f GB remaining.", gbAvailable)
+        content.title = "Critical \(type) Warning"
+        content.body = String(format: "Your available \(type) has dropped to %.1f GB remaining.", gbAvailable)
         content.sound = .defaultCritical
         
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request) { error in
-            if error == nil {
-                self.lastAlertTime = Date()
-            }
-        }
+        UNUserNotificationCenter.current().add(request)
     }
 }
