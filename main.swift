@@ -296,7 +296,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let warning = UserDefaults.standard.double(forKey: warningKey)
         let critical = UserDefaults.standard.double(forKey: criticalKey)
         
-        var textColor: NSColor = .labelColor
+        var textColor: NSColor = .systemGreen
         
         if gbAvailable <= critical {
             textColor = .systemRed
