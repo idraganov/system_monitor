@@ -193,9 +193,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func createMenu(for type: String) -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Check Now", action: #selector(manualCheck), keyEquivalent: "r"))
-        menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openSettings), keyEquivalent: ","))
-        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Check Now", action: #selector(manualCheck), keyEquivalent: ""))
+        
+        let prefsItem = NSMenuItem(title: "Preferences", action: #selector(openSettings), keyEquivalent: "")
+        prefsItem.image = nil // Explicitly ensure no automatic system icon is added
+        menu.addItem(prefsItem)
+        
         if type == "HDD" {
             menu.addItem(NSMenuItem(title: "Quit", action: #selector(quitHDD), keyEquivalent: ""))
         } else {
