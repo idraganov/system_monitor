@@ -124,6 +124,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var lastAlertTimeRAM: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.set(true, forKey: "showHDDIndicator")
+        UserDefaults.standard.set(true, forKey: "showRAMIndicator")
+        
         UserDefaults.standard.register(defaults: [
             "thresholdWarning": 20.0,
             "thresholdCritical": 5.0,
@@ -159,7 +162,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if showHDD {
             if hddStatusItem == nil {
                 hddStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-                hddStatusItem?.menu = createMenu()
+                hddStatusItem?.menu = createMenu(for: "HDD")
                 hddStatusItem?.button?.title = "HDD: -- GB"
             }
         } else {
@@ -172,7 +175,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if showRAM {
             if ramStatusItem == nil {
                 ramStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-                ramStatusItem?.menu = createMenu()
+                ramStatusItem?.menu = createMenu(for: "RAM")
                 ramStatusItem?.button?.title = "RAM: -- GB"
             }
         } else {
@@ -182,28 +185,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         
-        // Ensure at least one way to quit if both indicators are disabled
+        // Quit the app if both are hidden
         if !showHDD && !showRAM {
-            if hddStatusItem == nil {
-                hddStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-                hddStatusItem?.menu = createMenu()
-                hddStatusItem?.button?.title = "⚠️ Tracker (All Hidden)"
-            }
+            quitApp()
         }
     }
 
-    func createMenu() -> NSMenu {
+    func createMenu(for type: String) -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Check Now", action: #selector(manualCheck), keyEquivalent: "r"))
-        menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openSettings), keyEquivalent: ","))
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Quit System Tracker", action: #selector(quitApp), keyEquivalent: "q"))
+        if type == "HDD" {
+            menu.addItem(NSMenuItem(title: "Quit", action: #selector(quitHDD), keyEquivalent: ""))
+        } else {
+            menu.addItem(NSMenuItem(title: "Quit", action: #selector(quitRAM), keyEquivalent: ""))
+        }
         return menu
     }
     
-    @objc func manualCheck() {
-        checkDiskSpace()
-        checkMemory()
+    @objc func quitHDD() {
+        UserDefaults.standard.set(false, forKey: "showHDDIndicator")
+        setupStatusItems()
+    }
+    
+    @objc func quitRAM() {
+        UserDefaults.standard.set(false, forKey: "showRAMIndicator")
+        setupStatusItems()
     }
 
     func startTimers() {
@@ -296,13 +301,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let warning = UserDefaults.standard.double(forKey: warningKey)
         let critical = UserDefaults.standard.double(forKey: criticalKey)
         
-        var textColor: NSColor = .systemGreen
+        // Muted Dark Green
+        var textColor = NSColor(srgbRed: 0.15, green: 0.5, blue: 0.15, alpha: 1.0)
         
         if gbAvailable <= critical {
-            textColor = .systemRed
+            // Muted Dark Red
+            textColor = NSColor(srgbRed: 0.7, green: 0.15, blue: 0.15, alpha: 1.0)
             sendNotification(type: type, gbAvailable: gbAvailable)
         } else if gbAvailable <= warning {
-            textColor = .systemYellow
+            // Muted Dark Yellow/Orange
+            textColor = NSColor(srgbRed: 0.75, green: 0.5, blue: 0.0, alpha: 1.0)
         }
         
         let text = String(format: "\(type): %.1f GB", gbAvailable)
