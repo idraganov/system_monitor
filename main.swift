@@ -193,6 +193,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func createMenu(for type: String) -> NSMenu {
         let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Check Now", action: #selector(manualCheck), keyEquivalent: "r"))
         menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem.separator())
         if type == "HDD" {
@@ -211,6 +212,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func quitRAM() {
         UserDefaults.standard.set(false, forKey: "showRAMIndicator")
         setupStatusItems()
+    }
+    
+    @objc func manualCheck() {
+        checkDiskSpace()
+        checkMemory()
     }
 
     func startTimers() {
@@ -303,16 +309,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let warning = UserDefaults.standard.double(forKey: warningKey)
         let critical = UserDefaults.standard.double(forKey: criticalKey)
         
-        // Muted Dark Green
-        var textColor = NSColor(srgbRed: 0.15, green: 0.5, blue: 0.15, alpha: 1.0)
+        // Muted Dark Green (+20% brighter)
+        var textColor = NSColor(srgbRed: 0.20, green: 0.65, blue: 0.20, alpha: 1.0)
         
         if gbAvailable <= critical {
-            // Muted Dark Red
-            textColor = NSColor(srgbRed: 0.7, green: 0.15, blue: 0.15, alpha: 1.0)
+            // Muted Dark Red (+20% brighter)
+            textColor = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.25, alpha: 1.0)
             sendNotification(type: type, gbAvailable: gbAvailable)
         } else if gbAvailable <= warning {
-            // Muted Dark Yellow/Orange
-            textColor = NSColor(srgbRed: 0.75, green: 0.5, blue: 0.0, alpha: 1.0)
+            // Muted Dark Yellow/Orange (+20% brighter)
+            textColor = NSColor(srgbRed: 0.90, green: 0.65, blue: 0.0, alpha: 1.0)
         }
         
         let text = String(format: "\(type): %.1f GB", gbAvailable)
