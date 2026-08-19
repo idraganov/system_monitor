@@ -4,15 +4,18 @@ A lightweight, high-performance macOS utility designed for real-time storage and
 
 ## Features
 
-- **Persistent Menu Bar Interfaces**: Separate text-based indicators residing in the macOS Menu Bar displaying real-time available storage and memory (in GB).
-- **Dynamic Text Coloring**: The indicator text dynamically shifts color based on capacity thresholds (using custom muted colors for aesthetics):
-  - 🟢 **Optimal (Muted Green)**: Capacity above the Warning threshold.
-  - 🟡 **Warning (Muted Yellow)**: Capacity below the Warning threshold.
-  - 🔴 **Critical (Muted Red)**: Capacity below the Critical threshold.
-- **Customizable Settings**: A user interface (accessible via preferences) to adjust the Warning and Critical thresholds for both HDD and RAM.
-- **Visibility Toggles**: Independently show or hide the HDD or RAM indicators. Quitting an indicator from its menu hides it; quitting the last indicator exits the app.
-- **Automated Alerts**: Uses macOS native push notifications to warn you when your storage or memory drops to the Critical limit.
-- **Low Resource Usage**: Built natively in Swift ensuring minimal background CPU and RAM consumption. Automatically polls storage every 5 minutes and memory every 5 seconds.
+- **Persistent Menu Bar Interfaces**: Separate text-based indicators residing in the macOS Menu Bar displaying real-time available storage, memory (in GB), and CPU usage (in %).
+- **Dynamic Text Coloring**: The indicator text dynamically shifts color based on capacity/usage thresholds (using custom muted colors for aesthetics):
+  - 🟢 **Optimal (Muted Green)**: Within safe limits.
+  - 🟡 **Warning (Muted Yellow)**: Past the Warning threshold.
+  - 🔴 **Critical (Muted Red)**: Past the Critical threshold.
+- **Customizable Settings**: A user interface (accessible via preferences) to adjust the Warning and Critical thresholds for HDD, RAM, and CPU.
+- **Display Modes**: Toggle between showing available GB or used percentage for HDD and RAM.
+- **Configurable Polling**: Adjustable refresh intervals for each metric (HDD, RAM, CPU).
+- **Launch at Login**: Optional automatic startup on boot via macOS Login Items.
+- **Visibility Toggles**: Independently show or hide indicators. Hiding an indicator from its menu removes it; hiding the last indicator exits the app.
+- **Automated Alerts**: Uses macOS native push notifications to warn you when storage, memory, or CPU crosses the Critical limit.
+- **Low Resource Usage**: Built natively in Swift ensuring minimal background CPU and RAM consumption. Default polling: storage every 5 minutes, memory every 5 seconds, CPU every 2 seconds.
 
 ## Technology Stack
 
