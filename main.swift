@@ -4,7 +4,7 @@ import UserNotifications
 import ServiceManagement
 
 @main
-struct HDDTrackerApp: App {
+struct SystemMonitorApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     var body: some Scene {
         Settings {

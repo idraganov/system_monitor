@@ -1,4 +1,4 @@
-# System Tracker (formerly HDD Tracker)
+# System Monitor
 
 A lightweight, high-performance macOS utility designed for real-time storage, memory, CPU, and temperature monitoring directly from the Menu Bar. The application provides instant visual feedback on system capacities and proactive alerting to prevent system slowdowns or data loss.
 
@@ -37,12 +37,12 @@ A lightweight, high-performance macOS utility designed for real-time storage, me
    ```bash
    ./build.sh
    ```
-4. If successful, the script will compile the Swift code, generate the necessary `Info.plist`, and output an `HDD_Tracker.app` bundle in the same directory.
-5. Double-click `HDD_Tracker.app` to run it! You can also drag it into your `Applications` folder and add it to your macOS Login Items to start automatically on boot.
+4. If successful, the script will compile the Swift code, generate the necessary `Info.plist`, and output a `System_Monitor.app` bundle in the same directory.
+5. Double-click `System_Monitor.app` to run it! You can also drag it into your `Applications` folder and add it to your macOS Login Items to start automatically on boot.
 
 ## Project Structure
 
 - `main.swift`: Contains the core application delegate, the `SettingsView` built in SwiftUI, Mach kernel memory polling, CPU usage tracking, and notification logic.
 - `smc_reader.swift`: Self-contained SMC (System Management Controller) reader that communicates with the `AppleSMC` kernel extension via IOKit to read CPU die temperature. Handles multiple data types (`sp78`, `flt`, etc.) and auto-discovers the correct SMC key for both Intel and Apple Silicon Macs.
 - `build.sh`: A shell script that acts as the compilation pipeline to package the Swift files into a proper macOS `.app` bundle.
-- `hdd_volume_tracker_specs.md`: The project specifications and feature roadmap for the application.
+- `system_monitor_specs.md`: The project specifications and feature roadmap for the application.

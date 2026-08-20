@@ -1,5 +1,5 @@
 #!/bin/bash
-APP_NAME="HDD_Tracker"
+APP_NAME="System_Monitor"
 APP_DIR="${APP_NAME}.app"
 CONTENTS_DIR="${APP_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
@@ -16,11 +16,11 @@ cat <<EOF > "$CONTENTS_DIR/Info.plist"
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>HDDTracker</string>
+    <string>SystemMonitor</string>
     <key>CFBundleIdentifier</key>
-    <string>com.draganov.hddtracker</string>
+    <string>com.draganov.systemmonitor</string>
     <key>CFBundleName</key>
-    <string>HDD Tracker</string>
+    <string>System Monitor</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -33,7 +33,7 @@ EOF
 
 # Compile the Swift code into the app bundle
 echo "Compiling Swift code..."
-swiftc -parse-as-library -o "$MACOS_DIR/HDDTracker" main.swift smc_reader.swift -framework IOKit
+swiftc -parse-as-library -o "$MACOS_DIR/SystemMonitor" main.swift smc_reader.swift -framework IOKit
 
 if [ $? -eq 0 ]; then
     echo "✅ Build complete! You can now run '$APP_DIR'"
