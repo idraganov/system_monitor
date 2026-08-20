@@ -5,7 +5,7 @@ A lightweight, high-performance macOS utility designed for real-time storage, me
 ## Features
 
 - **Persistent Menu Bar Interfaces**: Separate text-based indicators residing in the macOS Menu Bar displaying real-time available storage, memory (in GB), CPU usage (in %), and CPU temperature (in °C).
-- **Dynamic Text Coloring & Native Typography**: Indicator text uses an 11pt system font (one step down for a clean, compact appearance) and dynamically shifts colors based on capacity/usage thresholds:
+- **Dynamic Text Coloring & Native Typography**: Indicator text uses a 12pt system font (optimized midway for readability and compact menu bar spacing) and dynamically shifts colors based on capacity/usage thresholds:
   - ⚪ **Optimal (White)**: Standard Apple UI-consistent white text within safe limits.
   - 🟡 **Warning (Muted Yellow - 30% Transparency)**: Past the Warning threshold.
   - 🔴 **Critical (Muted Red - 30% Transparency)**: Past the Critical threshold.

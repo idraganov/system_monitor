@@ -495,7 +495,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func setButtonTitle(_ button: NSStatusBarButton, text: String, color: NSColor) {
         let attributes: [NSAttributedString.Key: Any] = [
             .foregroundColor: color,
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         ]
         button.attributedTitle = NSAttributedString(string: text, attributes: attributes)
         button.image = nil

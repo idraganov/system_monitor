@@ -12,7 +12,7 @@ Swift is unquestionably the optimal choice for this application.
 ## Core Requirements & Features
 
 ### 1. Persistent Menu Bar Interface
-- **Visual Indicators**: Separate text-based indicators in the menu bar for HDD, RAM, CPU, and TEMP (e.g., `HDD: 50.0 GB`, `RAM: 4.0 GB`, `CPU: 12%`, `TEMP: 52°C`). No icons are used. Compact 11pt font (one bump down from default) with monospaced digits for stability.
+- **Visual Indicators**: Separate text-based indicators in the menu bar for HDD, RAM, CPU, and TEMP (e.g., `HDD: 50.0 GB`, `RAM: 4.0 GB`, `CPU: 12%`, `TEMP: 52°C`). No icons are used. Compact 12pt font (midway size) with monospaced digits for stability.
 - **Dynamic Text Coloring**: The text dynamically shifts color based on custom thresholds:
     - ⚪ **Optimal (White)**: Standard Apple UI-consistent white text within safe limits.
     - 🟡 **Warning (Muted Yellow - 30% Transparency)**: Capacity/usage is past warning limits.
