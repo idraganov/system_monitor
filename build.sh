@@ -33,7 +33,7 @@ EOF
 
 # Compile the Swift code into the app bundle
 echo "Compiling Swift code..."
-swiftc -parse-as-library -o "$MACOS_DIR/HDDTracker" main.swift
+swiftc -parse-as-library -o "$MACOS_DIR/HDDTracker" main.swift smc_reader.swift -framework IOKit
 
 if [ $? -eq 0 ]; then
     echo "✅ Build complete! You can now run '$APP_DIR'"

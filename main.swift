@@ -13,7 +13,7 @@ struct HDDTrackerApp: App {
     }
 }
 
-class GBFormatter: NumberFormatter {
+final class GBFormatter: NumberFormatter, @unchecked Sendable {
     override init() {
         super.init()
         self.numberStyle = .decimal
@@ -50,9 +50,13 @@ struct SettingsView: View {
     @AppStorage("cpuThresholdWarning") private var cpuThresholdWarning: Double = 80.0
     @AppStorage("cpuThresholdCritical") private var cpuThresholdCritical: Double = 95.0
 
+    @AppStorage("tempThresholdWarning") private var tempThresholdWarning: Double = 80.0
+    @AppStorage("tempThresholdCritical") private var tempThresholdCritical: Double = 95.0
+
     @AppStorage("showHDDIndicator") private var showHDDIndicator: Bool = true
     @AppStorage("showRAMIndicator") private var showRAMIndicator: Bool = true
     @AppStorage("showCPUIndicator") private var showCPUIndicator: Bool = true
+    @AppStorage("showTempIndicator") private var showTempIndicator: Bool = true
 
     @AppStorage("showUsedPercent") private var showUsedPercent: Bool = false
     @AppStorage("launchAtLogin") private var launchAtLogin: Bool = false
@@ -60,6 +64,7 @@ struct SettingsView: View {
     @AppStorage("hddPollInterval") private var hddPollInterval: Double = 300.0
     @AppStorage("ramPollInterval") private var ramPollInterval: Double = 5.0
     @AppStorage("cpuPollInterval") private var cpuPollInterval: Double = 2.0
+    @AppStorage("tempPollInterval") private var tempPollInterval: Double = 5.0
 
     private let formatter = GBFormatter()
 
@@ -108,6 +113,8 @@ struct SettingsView: View {
                     Toggle("RAM", isOn: $showRAMIndicator)
                     Spacer()
                     Toggle("CPU", isOn: $showCPUIndicator)
+                    Spacer()
+                    Toggle("TEMP", isOn: $showTempIndicator)
                 }
                 .padding(.horizontal, 5)
 
@@ -126,8 +133,8 @@ struct SettingsView: View {
                 Text("HDD Thresholds (Available GB)")
                     .font(.headline)
                 VStack(alignment: .leading, spacing: 10) {
-                    thresholdRow(color: .yellow, label: "Warning:", value: $thresholdWarning)
-                    thresholdRow(color: .red, label: "Critical:", value: $thresholdCritical)
+                    thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: $thresholdWarning)
+                    thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: $thresholdCritical)
                 }
                 .padding(.horizontal, 5)
 
@@ -136,8 +143,8 @@ struct SettingsView: View {
                 Text("RAM Thresholds (Available GB)")
                     .font(.headline)
                 VStack(alignment: .leading, spacing: 10) {
-                    thresholdRow(color: .yellow, label: "Warning:", value: $ramThresholdWarning)
-                    thresholdRow(color: .red, label: "Critical:", value: $ramThresholdCritical)
+                    thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: $ramThresholdWarning)
+                    thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: $ramThresholdCritical)
                 }
                 .padding(.horizontal, 5)
 
@@ -146,8 +153,18 @@ struct SettingsView: View {
                 Text("CPU Thresholds (Usage %)")
                     .font(.headline)
                 VStack(alignment: .leading, spacing: 10) {
-                    thresholdRow(color: .yellow, label: "Warning:", value: $cpuThresholdWarning)
-                    thresholdRow(color: .red, label: "Critical:", value: $cpuThresholdCritical)
+                    thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: $cpuThresholdWarning)
+                    thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: $cpuThresholdCritical)
+                }
+                .padding(.horizontal, 5)
+
+                Divider()
+
+                Text("TEMP Thresholds (°C)")
+                    .font(.headline)
+                VStack(alignment: .leading, spacing: 10) {
+                    thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: $tempThresholdWarning)
+                    thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: $tempThresholdCritical)
                 }
                 .padding(.horizontal, 5)
 
@@ -159,12 +176,13 @@ struct SettingsView: View {
                     intervalRow(label: "HDD:", value: $hddPollInterval)
                     intervalRow(label: "RAM:", value: $ramPollInterval)
                     intervalRow(label: "CPU:", value: $cpuPollInterval)
+                    intervalRow(label: "TEMP:", value: $tempPollInterval)
                 }
                 .padding(.horizontal, 5)
             }
             .padding(20)
         }
-        .frame(width: 420, height: 620)
+        .frame(width: 420, height: 720)
     }
 }
 
@@ -173,15 +191,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var hddStatusItem: NSStatusItem?
     var ramStatusItem: NSStatusItem?
     var cpuStatusItem: NSStatusItem?
+    var tempStatusItem: NSStatusItem?
 
     var hddTimer: Timer?
     var ramTimer: Timer?
     var cpuTimer: Timer?
+    var tempTimer: Timer?
 
     var settingsWindow: NSWindow?
 
     var lastAlertTimes: [String: Date] = [:]
     var previousCPUTicks: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)?
+    let smcReader = SMCReader()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
@@ -191,14 +212,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             "ramThresholdCritical": 1.5,
             "cpuThresholdWarning": 80.0,
             "cpuThresholdCritical": 95.0,
+            "tempThresholdWarning": 80.0,
+            "tempThresholdCritical": 95.0,
             "showHDDIndicator": true,
             "showRAMIndicator": true,
             "showCPUIndicator": true,
+            "showTempIndicator": true,
             "showUsedPercent": false,
             "launchAtLogin": false,
             "hddPollInterval": 300.0,
             "ramPollInterval": 5.0,
-            "cpuPollInterval": 2.0
+            "cpuPollInterval": 2.0,
+            "tempPollInterval": 5.0
         ])
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -209,6 +234,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         checkDiskSpace()
         checkMemory()
         checkCPU()
+        checkTemp()
 
         if #available(macOS 13.0, *) {
             let enabled = SMAppService.mainApp.status == .enabled
@@ -224,6 +250,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         checkDiskSpace()
         checkMemory()
         checkCPU()
+        checkTemp()
     }
 
     private func updateStatusItem(_ item: inout NSStatusItem?, show: Bool, placeholder: String, type: String) {
@@ -244,8 +271,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusItem(&hddStatusItem, show: defaults.bool(forKey: "showHDDIndicator"), placeholder: "HDD: -- GB", type: "HDD")
         updateStatusItem(&ramStatusItem, show: defaults.bool(forKey: "showRAMIndicator"), placeholder: "RAM: -- GB", type: "RAM")
         updateStatusItem(&cpuStatusItem, show: defaults.bool(forKey: "showCPUIndicator"), placeholder: "CPU: --%", type: "CPU")
+        updateStatusItem(&tempStatusItem, show: defaults.bool(forKey: "showTempIndicator"), placeholder: "TEMP: --°C", type: "TEMP")
 
-        if hddStatusItem == nil && ramStatusItem == nil && cpuStatusItem == nil {
+        if hddStatusItem == nil && ramStatusItem == nil && cpuStatusItem == nil && tempStatusItem == nil {
             quitApp()
         }
     }
@@ -272,6 +300,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         checkDiskSpace()
         checkMemory()
         checkCPU()
+        checkTemp()
     }
 
     private func pollInterval(forKey key: String, minimum: Double) -> Double {
@@ -282,9 +311,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         hddTimer?.invalidate()
         ramTimer?.invalidate()
         cpuTimer?.invalidate()
+        tempTimer?.invalidate()
         hddTimer = nil
         ramTimer = nil
         cpuTimer = nil
+        tempTimer = nil
 
         let defaults = UserDefaults.standard
 
@@ -297,6 +328,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if defaults.bool(forKey: "showCPUIndicator") {
             cpuTimer = Timer.scheduledTimer(timeInterval: pollInterval(forKey: "cpuPollInterval", minimum: 1.0), target: self, selector: #selector(checkCPU), userInfo: nil, repeats: true)
         }
+        if defaults.bool(forKey: "showTempIndicator") {
+            tempTimer = Timer.scheduledTimer(timeInterval: pollInterval(forKey: "tempPollInterval", minimum: 1.0), target: self, selector: #selector(checkTemp), userInfo: nil, repeats: true)
+        }
     }
 
     @objc func quitApp() {
@@ -307,7 +341,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsWindow == nil {
             let view = SettingsView()
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 420, height: 620),
+                contentRect: NSRect(x: 0, y: 0, width: 420, height: 720),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false)
@@ -369,6 +403,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard let usage = getCPUUsagePercent() else { return }
         DispatchQueue.main.async {
             self.updateCPUUI(usagePercent: usage)
+        }
+    }
+
+    @objc func checkTemp() {
+        guard UserDefaults.standard.bool(forKey: "showTempIndicator") else { return }
+
+        if let temp = smcReader.getCPUTemperature() {
+            DispatchQueue.main.async {
+                self.updateTempUI(temperature: temp)
+            }
+        } else {
+            DispatchQueue.main.async {
+                // SMC unavailable — show placeholder in gray
+                if let button = self.tempStatusItem?.button {
+                    let gray = NSColor.secondaryLabelColor
+                    self.setButtonTitle(button, text: "TEMP: --°C", color: gray)
+                }
+            }
         }
     }
 
@@ -436,14 +488,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - UI Updates
 
-    private let colorOptimal = NSColor(srgbRed: 0.20, green: 0.65, blue: 0.20, alpha: 1.0)
-    private let colorWarning = NSColor(srgbRed: 0.90, green: 0.65, blue: 0.0, alpha: 1.0)
-    private let colorCritical = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.25, alpha: 1.0)
+    private let colorOptimal = NSColor.white
+    private let colorWarning = NSColor(srgbRed: 0.90, green: 0.65, blue: 0.0, alpha: 0.70)
+    private let colorCritical = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.25, alpha: 0.70)
 
     private func setButtonTitle(_ button: NSStatusBarButton, text: String, color: NSColor) {
         let attributes: [NSAttributedString.Key: Any] = [
             .foregroundColor: color,
-            .font: NSFont.menuBarFont(ofSize: 0)
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         ]
         button.attributedTitle = NSAttributedString(string: text, attributes: attributes)
         button.image = nil
@@ -486,6 +538,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         setButtonTitle(button, text: String(format: "CPU: %.0f%%", usagePercent), color: textColor)
+    }
+
+    func updateTempUI(temperature: Double) {
+        guard let button = tempStatusItem?.button else { return }
+
+        let warning = min(130.0, max(0.0, UserDefaults.standard.double(forKey: "tempThresholdWarning")))
+        let critical = min(130.0, max(warning, UserDefaults.standard.double(forKey: "tempThresholdCritical")))
+
+        var textColor = colorOptimal
+        if temperature >= critical {
+            textColor = colorCritical
+            sendCriticalNotification(type: "TEMP", message: String(format: "CPU temperature has reached %.0f°C.", temperature))
+        } else if temperature >= warning {
+            textColor = colorWarning
+        }
+
+        setButtonTitle(button, text: String(format: "TEMP: %.0f°C", temperature), color: textColor)
     }
 
     func sendCriticalNotification(type: String, message: String) {
