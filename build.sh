@@ -1,13 +1,30 @@
 #!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
 APP_NAME="System_Monitor"
 APP_DIR="${APP_NAME}.app"
 CONTENTS_DIR="${APP_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
+RESOURCES_DIR="${CONTENTS_DIR}/Resources"
+MIN_MACOS="13.0"   # SMAppService (Launch at Login) needs macOS 13
 
 echo "Building $APP_NAME..."
 
 # Create necessary directories
-mkdir -p "$MACOS_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+
+# Generate all standard macOS icon sizes from the selected Pulse artwork.
+ICON_WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$ICON_WORK_DIR"' EXIT
+ICONSET_DIR="$ICON_WORK_DIR/AppIcon.iconset"
+mkdir -p "$ICONSET_DIR"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" assets/AppIcon.png --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
+    retina_size=$((size * 2))
+    sips -z "$retina_size" "$retina_size" assets/AppIcon.png --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
 
 # Write Info.plist
 cat <<EOF > "$CONTENTS_DIR/Info.plist"
@@ -21,10 +38,16 @@ cat <<EOF > "$CONTENTS_DIR/Info.plist"
     <string>com.draganov.systemmonitor</string>
     <key>CFBundleName</key>
     <string>System Monitor</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>1.1</string>
+    <key>CFBundleVersion</key>
+    <string>2</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>${MIN_MACOS}</string>
     <key>LSUIElement</key>
     <true/>
 </dict>
@@ -33,11 +56,15 @@ EOF
 
 # Compile the Swift code into the app bundle
 echo "Compiling Swift code..."
-swiftc -parse-as-library -o "$MACOS_DIR/SystemMonitor" main.swift smc_reader.swift -framework IOKit
-
-if [ $? -eq 0 ]; then
-    echo "✅ Build complete! You can now run '$APP_DIR'"
-else
+if ! swiftc -O -parse-as-library \
+        -target "$(uname -m)-apple-macos${MIN_MACOS}" \
+        -o "$MACOS_DIR/SystemMonitor" \
+        main.swift smc_reader.swift -framework IOKit; then
     echo "❌ Build failed."
     exit 1
 fi
+
+# Ad-hoc sign the whole bundle so Launch at Login and notifications see a consistent identity
+codesign --force --sign - "$APP_DIR"
+
+echo "✅ Build complete! You can now run '$APP_DIR'"

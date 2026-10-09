@@ -13,7 +13,103 @@ struct SystemMonitorApp: App {
     }
 }
 
-final class GBFormatter: NumberFormatter, @unchecked Sendable {
+// MARK: - Metrics & Settings Keys
+
+enum Metric: String, CaseIterable {
+    case hdd = "HDD", ram = "RAM", cpu = "CPU", temp = "TEMP"
+
+    var showKey: String {
+        switch self {
+        case .hdd: return "showHDDIndicator"
+        case .ram: return "showRAMIndicator"
+        case .cpu: return "showCPUIndicator"
+        case .temp: return "showTempIndicator"
+        }
+    }
+
+    var pollKey: String {
+        switch self {
+        case .hdd: return "hddPollInterval"
+        case .ram: return "ramPollInterval"
+        case .cpu: return "cpuPollInterval"
+        case .temp: return "tempPollInterval"
+        }
+    }
+
+    var minimumPollInterval: Double { self == .hdd ? 10.0 : 1.0 }
+
+    var placeholder: String {
+        switch self {
+        case .hdd, .ram:
+            return UserDefaults.standard.bool(forKey: "showUsedPercent") ? "--%" : "-- GB"
+        case .cpu: return "--%"
+        case .temp: return "--°C"
+        }
+    }
+
+    /// SF Symbol shown in front of the value instead of a text label.
+    var symbolName: String {
+        switch self {
+        case .hdd: return "internaldrive"
+        case .ram: return "memorychip"
+        case .cpu: return "cpu"
+        case .temp: return "thermometer.medium"
+        }
+    }
+}
+
+private let thresholdKeys = [
+    "thresholdWarning", "thresholdCritical", "hddPercentWarning", "hddPercentCritical",
+    "ramThresholdWarning", "ramThresholdCritical", "ramPercentWarning", "ramPercentCritical",
+    "cpuThresholdWarning", "cpuThresholdCritical", "tempThresholdWarning", "tempThresholdCritical",
+]
+
+private let defaultSettings: [String: Any] = [
+    "thresholdWarning": 20.0,
+    "thresholdCritical": 5.0,
+    "hddPercentWarning": 90.0,
+    "hddPercentCritical": 97.0,
+    "ramThresholdWarning": 4.0,
+    "ramThresholdCritical": 1.5,
+    "ramPercentWarning": 85.0,
+    "ramPercentCritical": 95.0,
+    "cpuThresholdWarning": 80.0,
+    "cpuThresholdCritical": 95.0,
+    "tempThresholdWarning": 80.0,
+    "tempThresholdCritical": 95.0,
+    "showHDDIndicator": true,
+    "showRAMIndicator": true,
+    "showCPUIndicator": true,
+    "showTempIndicator": true,
+    "showUsedPercent": false,
+    "hddPollInterval": 300.0,
+    "ramPollInterval": 5.0,
+    "cpuPollInterval": 2.0,
+    "tempPollInterval": 5.0,
+]
+
+/// The settings that change what the menu bar shows. Compared on every UserDefaults change,
+/// so unrelated writes (window frames, status item positions) do nothing.
+private struct SettingsSnapshot: Equatable {
+    var visible: [Metric]
+    var intervals: [Double]
+    var thresholds: [Double]
+    var showUsedPercent: Bool
+
+    static func current() -> SettingsSnapshot {
+        let defaults = UserDefaults.standard
+        return SettingsSnapshot(
+            visible: Metric.allCases.filter { defaults.bool(forKey: $0.showKey) },
+            intervals: Metric.allCases.map { defaults.double(forKey: $0.pollKey) },
+            thresholds: thresholdKeys.map { defaults.double(forKey: $0) },
+            showUsedPercent: defaults.bool(forKey: "showUsedPercent")
+        )
+    }
+}
+
+final class DecimalFormatter: NumberFormatter, @unchecked Sendable {
+    static let shared = DecimalFormatter()
+
     override init() {
         super.init()
         self.numberStyle = .decimal
@@ -25,8 +121,21 @@ final class GBFormatter: NumberFormatter, @unchecked Sendable {
     }
 }
 
-func setLaunchAtLogin(_ enabled: Bool) {
-    if #available(macOS 13.0, *) {
+/// Login item and notification state, read from the system (not stored):
+/// registration can fail or wait for user approval, and the user can turn notifications off.
+final class SystemStatus: ObservableObject {
+    @Published var loginItemStatus = SMAppService.mainApp.status
+    @Published var notificationsDenied = false
+
+    func refresh() {
+        loginItemStatus = SMAppService.mainApp.status
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let denied = settings.authorizationStatus == .denied
+            DispatchQueue.main.async { self.notificationsDenied = denied }
+        }
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
         do {
             if enabled {
                 try SMAppService.mainApp.register()
@@ -36,16 +145,21 @@ func setLaunchAtLogin(_ enabled: Bool) {
         } catch {
             print("Launch at login error: \(error)")
         }
+        loginItemStatus = SMAppService.mainApp.status
     }
 }
 
 // MARK: - Settings UI
 struct SettingsView: View {
-    @AppStorage("thresholdWarning") private var thresholdWarning: Double = 20.0
-    @AppStorage("thresholdCritical") private var thresholdCritical: Double = 5.0
+    @AppStorage("thresholdWarning") private var hddWarningGB: Double = 20.0
+    @AppStorage("thresholdCritical") private var hddCriticalGB: Double = 5.0
+    @AppStorage("hddPercentWarning") private var hddWarningPercent: Double = 90.0
+    @AppStorage("hddPercentCritical") private var hddCriticalPercent: Double = 97.0
 
-    @AppStorage("ramThresholdWarning") private var ramThresholdWarning: Double = 4.0
-    @AppStorage("ramThresholdCritical") private var ramThresholdCritical: Double = 1.5
+    @AppStorage("ramThresholdWarning") private var ramWarningGB: Double = 4.0
+    @AppStorage("ramThresholdCritical") private var ramCriticalGB: Double = 1.5
+    @AppStorage("ramPercentWarning") private var ramWarningPercent: Double = 85.0
+    @AppStorage("ramPercentCritical") private var ramCriticalPercent: Double = 95.0
 
     @AppStorage("cpuThresholdWarning") private var cpuThresholdWarning: Double = 80.0
     @AppStorage("cpuThresholdCritical") private var cpuThresholdCritical: Double = 95.0
@@ -59,23 +173,29 @@ struct SettingsView: View {
     @AppStorage("showTempIndicator") private var showTempIndicator: Bool = true
 
     @AppStorage("showUsedPercent") private var showUsedPercent: Bool = false
-    @AppStorage("launchAtLogin") private var launchAtLogin: Bool = false
 
     @AppStorage("hddPollInterval") private var hddPollInterval: Double = 300.0
     @AppStorage("ramPollInterval") private var ramPollInterval: Double = 5.0
     @AppStorage("cpuPollInterval") private var cpuPollInterval: Double = 2.0
     @AppStorage("tempPollInterval") private var tempPollInterval: Double = 5.0
 
-    private let formatter = GBFormatter()
+    @ObservedObject var status: SystemStatus
+
+    private var visibleCount: Int {
+        [showHDDIndicator, showRAMIndicator, showCPUIndicator, showTempIndicator].filter { $0 }.count
+    }
 
     private var launchAtLoginBinding: Binding<Bool> {
         Binding(
-            get: { launchAtLogin },
-            set: { newValue in
-                launchAtLogin = newValue
-                setLaunchAtLogin(newValue)
-            }
+            get: { status.loginItemStatus == .enabled || status.loginItemStatus == .requiresApproval },
+            set: { status.setLaunchAtLogin($0) }
         )
+    }
+
+    /// The last visible indicator cannot be turned off here: the app would quit.
+    private func indicatorToggle(_ label: String, isOn: Binding<Bool>) -> some View {
+        Toggle(label, isOn: isOn)
+            .disabled(isOn.wrappedValue && visibleCount == 1)
     }
 
     private func thresholdRow(color: Color, label: String, value: Binding<Double>) -> some View {
@@ -83,10 +203,22 @@ struct SettingsView: View {
             Circle().fill(color).frame(width: 10, height: 10)
             Text(label)
             Spacer()
-            TextField("", value: value, formatter: formatter)
+            TextField("", value: value, formatter: DecimalFormatter.shared)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 70)
                 .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func thresholdSection(_ title: String, warning: Binding<Double>, critical: Binding<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Text(title)
+                .font(.headline)
+            VStack(alignment: .leading, spacing: 10) {
+                thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: warning)
+                thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: critical)
+            }
+            .padding(.horizontal, 5)
         }
     }
 
@@ -94,7 +226,7 @@ struct SettingsView: View {
         HStack {
             Text(label)
             Spacer()
-            TextField("s", value: value, formatter: formatter)
+            TextField("s", value: value, formatter: DecimalFormatter.shared)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 70)
                 .multilineTextAlignment(.trailing)
@@ -108,13 +240,13 @@ struct SettingsView: View {
                 Text("Active Indicators")
                     .font(.headline)
                 HStack {
-                    Toggle("HDD", isOn: $showHDDIndicator)
+                    indicatorToggle("HDD", isOn: $showHDDIndicator)
                     Spacer()
-                    Toggle("RAM", isOn: $showRAMIndicator)
+                    indicatorToggle("RAM", isOn: $showRAMIndicator)
                     Spacer()
-                    Toggle("CPU", isOn: $showCPUIndicator)
+                    indicatorToggle("CPU", isOn: $showCPUIndicator)
                     Spacer()
-                    Toggle("TEMP", isOn: $showTempIndicator)
+                    indicatorToggle("TEMP", isOn: $showTempIndicator)
                 }
                 .padding(.horizontal, 5)
 
@@ -125,48 +257,50 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle("Show used % instead of available GB", isOn: $showUsedPercent)
                     Toggle("Launch at Login", isOn: launchAtLoginBinding)
+                    if status.loginItemStatus == .requiresApproval {
+                        HStack {
+                            Text("Allow System Monitor in Login Items.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                                .controlSize(.small)
+                        }
+                    }
+                    if status.notificationsDenied {
+                        HStack {
+                            Text("Notifications are off. Critical alerts will not appear.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Button("Open Notifications") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
                 }
                 .padding(.horizontal, 5)
 
                 Divider()
 
-                Text("HDD Thresholds (Available GB)")
-                    .font(.headline)
-                VStack(alignment: .leading, spacing: 10) {
-                    thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: $thresholdWarning)
-                    thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: $thresholdCritical)
+                if showUsedPercent {
+                    thresholdSection("HDD Thresholds (Used %)", warning: $hddWarningPercent, critical: $hddCriticalPercent)
+                    Divider()
+                    thresholdSection("RAM Thresholds (Used %)", warning: $ramWarningPercent, critical: $ramCriticalPercent)
+                } else {
+                    thresholdSection("HDD Thresholds (Available GB)", warning: $hddWarningGB, critical: $hddCriticalGB)
+                    Divider()
+                    thresholdSection("RAM Thresholds (Available GB)", warning: $ramWarningGB, critical: $ramCriticalGB)
                 }
-                .padding(.horizontal, 5)
 
                 Divider()
 
-                Text("RAM Thresholds (Available GB)")
-                    .font(.headline)
-                VStack(alignment: .leading, spacing: 10) {
-                    thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: $ramThresholdWarning)
-                    thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: $ramThresholdCritical)
-                }
-                .padding(.horizontal, 5)
+                thresholdSection("CPU Thresholds (Usage %)", warning: $cpuThresholdWarning, critical: $cpuThresholdCritical)
 
                 Divider()
 
-                Text("CPU Thresholds (Usage %)")
-                    .font(.headline)
-                VStack(alignment: .leading, spacing: 10) {
-                    thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: $cpuThresholdWarning)
-                    thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: $cpuThresholdCritical)
-                }
-                .padding(.horizontal, 5)
-
-                Divider()
-
-                Text("TEMP Thresholds (°C)")
-                    .font(.headline)
-                VStack(alignment: .leading, spacing: 10) {
-                    thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: $tempThresholdWarning)
-                    thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: $tempThresholdCritical)
-                }
-                .padding(.horizontal, 5)
+                thresholdSection("TEMP Thresholds (°C, average of active CPU cores)", warning: $tempThresholdWarning, critical: $tempThresholdCritical)
 
                 Divider()
 
@@ -182,388 +316,505 @@ struct SettingsView: View {
             }
             .padding(20)
         }
-        .frame(width: 420, height: 720)
+        .frame(width: 420, height: 600)
+        .onAppear(perform: status.refresh)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            status.refresh()
+        }
+    }
+}
+
+// MARK: - Readings
+
+struct CapacityReading {
+    let availableGB: Double
+    let totalGB: Double
+    let usedPercent: Double
+    var pressure: String?
+}
+
+/// Measures total CPU usage from the per-core tick counters between two samples.
+final class CPUSampler {
+    /// Samples closer together than this are too noisy (e.g. "Check Now" right after a tick).
+    private static let minimumWindow: UInt64 = 500_000_000
+
+    private let host = mach_host_self()
+    private var previousTicks: [UInt32] = []
+    private var previousTime: UInt64 = 0
+
+    func reset() {
+        previousTicks = []
+    }
+
+    /// Returns usage in percent, or nil for the first sample and for samples taken too soon.
+    func sample() -> Double? {
+        var cpuInfo: processor_info_array_t?
+        var cpuInfoCount = mach_msg_type_number_t(0)
+        var numCPUs = natural_t(0)
+
+        let result = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &numCPUs, &cpuInfo, &cpuInfoCount)
+        guard result == KERN_SUCCESS, let info = cpuInfo else { return nil }
+        defer {
+            let size = vm_size_t(Int(cpuInfoCount) * MemoryLayout<integer_t>.size)
+            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
+        }
+
+        let now = DispatchTime.now().uptimeNanoseconds
+        let count = Int(cpuInfoCount)
+        guard previousTicks.count == count else {
+            previousTicks = (0..<count).map { UInt32(bitPattern: info[$0]) }
+            previousTime = now
+            return nil
+        }
+        guard now - previousTime >= Self.minimumWindow else { return nil }
+        previousTime = now
+
+        var busy: UInt64 = 0
+        var total: UInt64 = 0
+        for i in 0..<count {
+            // Tick counters are 32-bit and wrap after ~248 days; wrapping subtraction keeps the delta right.
+            let current = UInt32(bitPattern: info[i])
+            let delta = UInt64(current &- previousTicks[i])
+            previousTicks[i] = current
+            total += delta
+            if i % Int(CPU_STATE_MAX) != Int(CPU_STATE_IDLE) {
+                busy += delta
+            }
+        }
+        return total > 0 ? Double(busy) / Double(total) * 100.0 : 0
     }
 }
 
 // MARK: - Main Application Delegate
-class AppDelegate: NSObject, NSApplicationDelegate {
-    var hddStatusItem: NSStatusItem?
-    var ramStatusItem: NSStatusItem?
-    var cpuStatusItem: NSStatusItem?
-    var tempStatusItem: NSStatusItem?
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private enum Level {
+        case normal, warning, critical, unavailable
+    }
 
-    var hddTimer: Timer?
-    var ramTimer: Timer?
-    var cpuTimer: Timer?
-    var tempTimer: Timer?
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    private static let colorWarning = NSColor(srgbRed: 0.90, green: 0.65, blue: 0.0, alpha: 0.70)
+    private static let colorCritical = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.25, alpha: 0.70)
 
-    var settingsWindow: NSWindow?
+    private var statusItems: [Metric: NSStatusItem] = [:]
+    private var timers: [Metric: Timer] = [:]
+    private var rendered: [Metric: (text: String, level: Level)] = [:]
+    private var settingsWindow: NSWindow?
 
-    var lastAlertTimes: [String: Date] = [:]
-    var previousCPUTicks: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)?
-    let smcReader = SMCReader()
+    private var appliedSettings: SettingsSnapshot?
+    private var isApplyingSettings = false
+    private var settingsChangedAgain = false
+
+    private var lastAlertTimes: [Metric: Date] = [:]
+
+    private let host = mach_host_self()
+    private let cpuSampler = CPUSampler()
+    private var hddReading: CapacityReading?
+    private var ramReading: CapacityReading?
+    private var cpuReading: Double?
+
+    /// SMC reads run on their own queue: the first one lists all SMC keys (~0.6 s).
+    private let smcQueue = DispatchQueue(label: "com.draganov.systemmonitor.smc", qos: .utility)
+    private let smcReader = SMCReader()
+    private var tempReading: CPUTemperature?
+    private var tempChecked = false
+    private var tempReadPending = false
+    /// Last averages from the SMC. The shown value is their mean, so it moves less
+    /// when only the cooler efficiency cores are awake.
+    private var tempHistory: [Double] = []
+    private var tempSmoothed: Double?
+    private static let tempSmoothingReadings = 3
+    /// Critical readings in a row. One short core burst must not send an alert.
+    private var tempCriticalCount = 0
+    private static let tempAlertReadings = 3
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        UserDefaults.standard.register(defaults: [
-            "thresholdWarning": 20.0,
-            "thresholdCritical": 5.0,
-            "ramThresholdWarning": 4.0,
-            "ramThresholdCritical": 1.5,
-            "cpuThresholdWarning": 80.0,
-            "cpuThresholdCritical": 95.0,
-            "tempThresholdWarning": 80.0,
-            "tempThresholdCritical": 95.0,
-            "showHDDIndicator": true,
-            "showRAMIndicator": true,
-            "showCPUIndicator": true,
-            "showTempIndicator": true,
-            "showUsedPercent": false,
-            "launchAtLogin": false,
-            "hddPollInterval": 300.0,
-            "ramPollInterval": 5.0,
-            "cpuPollInterval": 2.0,
-            "tempPollInterval": 5.0
-        ])
+        let defaults = UserDefaults.standard
+        defaults.register(defaults: defaultSettings)
+
+        // Older versions saved all indicators as hidden when the last one was hidden,
+        // which made the app quit on every launch. Recover from that state.
+        if !Metric.allCases.contains(where: { defaults.bool(forKey: $0.showKey) }) {
+            Metric.allCases.forEach { defaults.set(true, forKey: $0.showKey) }
+        }
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
 
-        setupStatusItems()
-        startTimers()
-
-        checkDiskSpace()
-        checkMemory()
-        checkCPU()
-        checkTemp()
-
-        if #available(macOS 13.0, *) {
-            let enabled = SMAppService.mainApp.status == .enabled
-            UserDefaults.standard.set(enabled, forKey: "launchAtLogin")
-        }
-
+        applySettings()
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: UserDefaults.didChangeNotification, object: nil)
     }
 
-    @objc func settingsChanged() {
-        setupStatusItems()
-        startTimers()
-        checkDiskSpace()
-        checkMemory()
-        checkCPU()
-        checkTemp()
+    // MARK: - Settings
+
+    @objc private func settingsChanged() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.settingsChanged() }
+            return
+        }
+        // Removing a status item writes to UserDefaults, which posts this notification again
+        // while we are still applying. Run another pass afterwards instead of re-entering.
+        if isApplyingSettings {
+            settingsChangedAgain = true
+            return
+        }
+        applySettings()
     }
 
-    private func updateStatusItem(_ item: inout NSStatusItem?, show: Bool, placeholder: String, type: String) {
-        if show {
-            if item == nil {
-                item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-                item?.menu = createMenu(for: type)
-                item?.button?.title = placeholder
+    private func applySettings() {
+        isApplyingSettings = true
+        defer { isApplyingSettings = false }
+
+        repeat {
+            settingsChangedAgain = false
+            let new = SettingsSnapshot.current()
+            guard new != appliedSettings else { continue }
+            let old = appliedSettings
+            appliedSettings = new
+
+            if old?.visible != new.visible || old?.intervals != new.intervals {
+                updateStatusItems(visible: new.visible)
+                restartTimers()
             }
-        } else if let existing = item {
-            NSStatusBar.system.removeStatusItem(existing)
-            item = nil
-        }
+            // Thresholds or display mode may have changed: redraw from the last readings.
+            statusItems.keys.forEach(render)
+        } while settingsChangedAgain
     }
 
-    func setupStatusItems() {
-        let defaults = UserDefaults.standard
-        updateStatusItem(&hddStatusItem, show: defaults.bool(forKey: "showHDDIndicator"), placeholder: "HDD: -- GB", type: "HDD")
-        updateStatusItem(&ramStatusItem, show: defaults.bool(forKey: "showRAMIndicator"), placeholder: "RAM: -- GB", type: "RAM")
-        updateStatusItem(&cpuStatusItem, show: defaults.bool(forKey: "showCPUIndicator"), placeholder: "CPU: --%", type: "CPU")
-        updateStatusItem(&tempStatusItem, show: defaults.bool(forKey: "showTempIndicator"), placeholder: "TEMP: --°C", type: "TEMP")
-
-        if hddStatusItem == nil && ramStatusItem == nil && cpuStatusItem == nil && tempStatusItem == nil {
+    private func updateStatusItems(visible: [Metric]) {
+        guard !visible.isEmpty else {
             quitApp()
+            return
+        }
+
+        for metric in Metric.allCases where !visible.contains(metric) {
+            if let item = statusItems.removeValue(forKey: metric) {
+                NSStatusBar.system.removeStatusItem(item)
+            }
+            rendered[metric] = nil
+        }
+
+        for metric in visible where statusItems[metric] == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.menu = createMenu(for: metric)
+            item.button?.font = Self.font
+            item.button?.image = Self.icon(for: metric)
+            item.button?.imagePosition = .imageLeading
+            item.button?.title = metric.placeholder
+            statusItems[metric] = item
+            if metric == .cpu {
+                cpuSampler.reset()
+            }
+            measure(metric)
         }
     }
 
-    func createMenu(for type: String) -> NSMenu {
+    private func restartTimers() {
+        timers.values.forEach { $0.invalidate() }
+        timers.removeAll()
+
+        for metric in statusItems.keys {
+            let interval = max(metric.minimumPollInterval, UserDefaults.standard.double(forKey: metric.pollKey))
+            let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+                self?.measure(metric)
+            }
+            // Let macOS group this wake-up with other timers to save energy.
+            timer.tolerance = interval * 0.1
+            RunLoop.main.add(timer, forMode: .common)
+            timers[metric] = timer
+        }
+    }
+
+    private func createMenu(for metric: Metric) -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Preferences", action: #selector(openSettings), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Check Now", action: #selector(manualCheck), keyEquivalent: ""))
-        menu.addItem(NSMenuItem.separator())
-        let hideItem = NSMenuItem(title: "Hide \(type) Indicator", action: #selector(hideIndicator(_:)), keyEquivalent: "")
-        hideItem.representedObject = type
-        menu.addItem(hideItem)
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q"))
+        let items = [
+            NSMenuItem(title: "Preferences", action: #selector(openSettings), keyEquivalent: ""),
+            NSMenuItem(title: "Check Now", action: #selector(manualCheck), keyEquivalent: ""),
+            NSMenuItem.separator(),
+            NSMenuItem(title: "Hide \(metric.rawValue) Indicator", action: #selector(hideIndicator(_:)), keyEquivalent: ""),
+            NSMenuItem.separator(),
+            NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q"),
+        ]
+        items[3].representedObject = metric.rawValue
+        for item in items {
+            item.target = self
+            menu.addItem(item)
+        }
         return menu
     }
 
-    @objc func hideIndicator(_ sender: NSMenuItem) {
-        guard let type = sender.representedObject as? String else { return }
-        UserDefaults.standard.set(false, forKey: "show\(type)Indicator")
+    @objc private func hideIndicator(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let metric = Metric(rawValue: raw) else { return }
+        // Hiding the last indicator quits, but keeps it visible for the next launch.
+        if statusItems.count <= 1 {
+            quitApp()
+            return
+        }
+        UserDefaults.standard.set(false, forKey: metric.showKey)
     }
 
-    @objc func manualCheck() {
-        checkDiskSpace()
-        checkMemory()
-        checkCPU()
-        checkTemp()
+    @objc private func manualCheck() {
+        statusItems.keys.forEach(measure)
     }
 
-    private func pollInterval(forKey key: String, minimum: Double) -> Double {
-        max(minimum, UserDefaults.standard.double(forKey: key))
-    }
-
-    func startTimers() {
-        hddTimer?.invalidate()
-        ramTimer?.invalidate()
-        cpuTimer?.invalidate()
-        tempTimer?.invalidate()
-        hddTimer = nil
-        ramTimer = nil
-        cpuTimer = nil
-        tempTimer = nil
-
-        let defaults = UserDefaults.standard
-
-        if defaults.bool(forKey: "showHDDIndicator") {
-            hddTimer = Timer.scheduledTimer(timeInterval: pollInterval(forKey: "hddPollInterval", minimum: 10.0), target: self, selector: #selector(checkDiskSpace), userInfo: nil, repeats: true)
-        }
-        if defaults.bool(forKey: "showRAMIndicator") {
-            ramTimer = Timer.scheduledTimer(timeInterval: pollInterval(forKey: "ramPollInterval", minimum: 1.0), target: self, selector: #selector(checkMemory), userInfo: nil, repeats: true)
-        }
-        if defaults.bool(forKey: "showCPUIndicator") {
-            cpuTimer = Timer.scheduledTimer(timeInterval: pollInterval(forKey: "cpuPollInterval", minimum: 1.0), target: self, selector: #selector(checkCPU), userInfo: nil, repeats: true)
-        }
-        if defaults.bool(forKey: "showTempIndicator") {
-            tempTimer = Timer.scheduledTimer(timeInterval: pollInterval(forKey: "tempPollInterval", minimum: 1.0), target: self, selector: #selector(checkTemp), userInfo: nil, repeats: true)
-        }
-    }
-
-    @objc func quitApp() {
+    @objc private func quitApp() {
         NSApplication.shared.terminate(self)
     }
 
-    @objc func openSettings() {
+    @objc private func openSettings() {
         if settingsWindow == nil {
-            let view = SettingsView()
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 420, height: 720),
+                contentRect: NSRect(x: 0, y: 0, width: 420, height: 600),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
-                defer: false)
-            window.center()
-            window.setFrameAutosaveName("SystemTrackerSettingsWindow")
+                defer: true)
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: view)
-            window.title = "System Tracker Settings"
-            window.level = .floating
+            window.title = "System Monitor Settings"
+            window.contentView = NSHostingView(rootView: SettingsView(status: SystemStatus()))
+            window.delegate = self
+            window.center()
+            window.setFrameAutosaveName("SystemMonitorSettingsWindow")
             settingsWindow = window
         }
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func windowWillClose(_ notification: Notification) {
+        // Free the SwiftUI view graph when the window closes; it is rebuilt on the next open.
+        DispatchQueue.main.async {
+            self.settingsWindow?.contentView = nil
+            self.settingsWindow = nil
+        }
+    }
+
     // MARK: - Hardware Checks
 
-    @objc func checkDiskSpace() {
-        guard UserDefaults.standard.bool(forKey: "showHDDIndicator") else { return }
+    private func measure(_ metric: Metric) {
+        switch metric {
+        case .hdd:
+            hddReading = readDisk()
+            render(.hdd)
+        case .ram:
+            ramReading = readMemory()
+            render(.ram)
+        case .cpu:
+            // nil means "no new sample yet": keep showing the last value.
+            if let usage = cpuSampler.sample() {
+                cpuReading = usage
+                render(.cpu)
+            }
+        case .temp:
+            readTemperature()
+        }
+    }
 
-        let fileURL = URL(fileURLWithPath: "/")
+    private func readDisk() -> CapacityReading? {
         do {
-            let values = try fileURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey])
-            let rawAvailable = Double(values.volumeAvailableCapacityForImportantUsage ?? 0)
-            let rawTotal = Double(values.volumeTotalCapacity ?? 0)
-            let gbAvailable = rawAvailable / 1_000_000_000.0
-            var usedPercent = 0.0
-            if rawTotal > 0 {
-                usedPercent = min(100.0, max(0.0, (1.0 - rawAvailable / rawTotal) * 100.0))
-            }
-
-            DispatchQueue.main.async {
-                self.updateCapacityUI(for: self.hddStatusItem, type: "HDD", gbAvailable: gbAvailable, usedPercent: usedPercent, warningKey: "thresholdWarning", criticalKey: "thresholdCritical")
-            }
+            let values = try URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey])
+            guard let available = values.volumeAvailableCapacityForImportantUsage,
+                  let total = values.volumeTotalCapacity, total > 0 else { return nil }
+            let availableBytes = Double(available)
+            let totalBytes = Double(total)
+            // Decimal GB (10^9 bytes), the same unit Finder uses.
+            return CapacityReading(
+                availableGB: availableBytes / 1_000_000_000.0,
+                totalGB: totalBytes / 1_000_000_000.0,
+                usedPercent: min(100.0, max(0.0, (1.0 - availableBytes / totalBytes) * 100.0))
+            )
         } catch {
             print("Disk read error: \(error)")
+            return nil
         }
     }
 
-    @objc func checkMemory() {
-        guard UserDefaults.standard.bool(forKey: "showRAMIndicator") else { return }
-
-        let bytesAvailable = getAvailableMemoryInBytes()
-        let gbAvailable = bytesAvailable / 1_073_741_824.0 // GiB
-        let total = Double(ProcessInfo.processInfo.physicalMemory)
-        var usedPercent = 0.0
-        if total > 0 {
-            usedPercent = min(100.0, max(0.0, (1.0 - bytesAvailable / total) * 100.0))
-        }
-
-        DispatchQueue.main.async {
-            self.updateCapacityUI(for: self.ramStatusItem, type: "RAM", gbAvailable: gbAvailable, usedPercent: usedPercent, warningKey: "ramThresholdWarning", criticalKey: "ramThresholdCritical")
-        }
-    }
-
-    @objc func checkCPU() {
-        guard UserDefaults.standard.bool(forKey: "showCPUIndicator") else { return }
-
-        guard let usage = getCPUUsagePercent() else { return }
-        DispatchQueue.main.async {
-            self.updateCPUUI(usagePercent: usage)
-        }
-    }
-
-    @objc func checkTemp() {
-        guard UserDefaults.standard.bool(forKey: "showTempIndicator") else { return }
-
-        if let temp = smcReader.getCPUTemperature() {
-            DispatchQueue.main.async {
-                self.updateTempUI(temperature: temp)
-            }
-        } else {
-            DispatchQueue.main.async {
-                // SMC unavailable — show placeholder in gray
-                if let button = self.tempStatusItem?.button {
-                    let gray = NSColor.secondaryLabelColor
-                    self.setButtonTitle(button, text: "TEMP: --°C", color: gray)
-                }
-            }
-        }
-    }
-
-    func getAvailableMemoryInBytes() -> Double {
+    private func readMemory() -> CapacityReading? {
         var vmStats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
 
         let result = withUnsafeMutablePointer(to: &vmStats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                host_statistics64(host, HOST_VM_INFO64, $0, &count)
             }
         }
+        guard result == KERN_SUCCESS else { return nil }
 
-        if result == KERN_SUCCESS {
-            let pageSize = Double(vm_page_size)
-            let free = Double(vmStats.free_count) * pageSize
-            let inactive = Double(vmStats.inactive_count) * pageSize
-            let purgeable = Double(vmStats.purgeable_count) * pageSize
-            return free + inactive + purgeable
-        }
-        return 0
+        // Same split as Activity Monitor: used = app memory (anonymous minus purgeable)
+        // + wired + compressed. Everything else (free, file cache, purgeable) can be reused.
+        let pageSize = Double(vm_kernel_page_size)
+        let usedPages = Double(vmStats.internal_page_count) - Double(vmStats.purgeable_count)
+                      + Double(vmStats.wire_count) + Double(vmStats.compressor_page_count)
+        let total = Double(ProcessInfo.processInfo.physicalMemory)
+        let used = min(total, max(0, usedPages * pageSize))
+
+        // Binary GB (2^30 bytes), the same unit Activity Monitor uses.
+        let gib = 1_073_741_824.0
+        return CapacityReading(
+            availableGB: (total - used) / gib,
+            totalGB: total / gib,
+            usedPercent: used / total * 100.0,
+            pressure: memoryPressure()
+        )
     }
 
-    func getCPUUsagePercent() -> Double? {
-        var cpuInfo: processor_info_array_t?
-        var cpuInfoCount = mach_msg_type_number_t(0)
-        var numCPUs = natural_t(0)
-
-        let result = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numCPUs, &cpuInfo, &cpuInfoCount)
-        guard result == KERN_SUCCESS, let info = cpuInfo else { return nil }
-
-        defer {
-            let size = vm_size_t(Int(cpuInfoCount) * MemoryLayout<integer_t>.size)
-            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
+    private func memoryPressure() -> String? {
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { return nil }
+        switch level {
+        case 1: return "Normal"
+        case 2: return "Warning"
+        case 4: return "Critical"
+        default: return nil
         }
+    }
 
-        var user: UInt64 = 0
-        var system: UInt64 = 0
-        var idle: UInt64 = 0
-        var nice: UInt64 = 0
-
-        for i in 0..<Int(numCPUs) {
-            let base = Int(CPU_STATE_MAX) * i
-            user += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_USER)]))
-            system += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_SYSTEM)]))
-            idle += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_IDLE)]))
-            nice += UInt64(bitPattern: Int64(info[base + Int(CPU_STATE_NICE)]))
+    private func readTemperature() {
+        guard !tempReadPending else { return }
+        tempReadPending = true
+        let reader = smcReader
+        smcQueue.async { [weak self] in
+            let temperature = reader.cpuTemperature()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.tempReadPending = false
+                self.tempChecked = true
+                self.tempReading = temperature
+                if let temperature {
+                    self.tempHistory.append(temperature.celsius)
+                    self.tempHistory = self.tempHistory.suffix(Self.tempSmoothingReadings)
+                    self.tempSmoothed = self.tempHistory.reduce(0, +) / Double(self.tempHistory.count)
+                } else {
+                    self.tempHistory = []
+                    self.tempSmoothed = nil
+                }
+                let critical = self.tempSmoothed.map {
+                    self.levelRising($0, warningKey: "tempThresholdWarning", criticalKey: "tempThresholdCritical", limit: 130) == .critical
+                } ?? false
+                self.tempCriticalCount = critical ? self.tempCriticalCount + 1 : 0
+                self.render(.temp)
+            }
         }
-
-        guard let prev = previousCPUTicks else {
-            previousCPUTicks = (user, system, idle, nice)
-            return nil
-        }
-
-        let dUser = user &- prev.user
-        let dSystem = system &- prev.system
-        let dIdle = idle &- prev.idle
-        let dNice = nice &- prev.nice
-        previousCPUTicks = (user, system, idle, nice)
-
-        let total = dUser &+ dSystem &+ dIdle &+ dNice
-        guard total > 0 else { return 0 }
-        return Double(dUser &+ dSystem &+ dNice) / Double(total) * 100.0
     }
 
     // MARK: - UI Updates
 
-    private let colorOptimal = NSColor.white
-    private let colorWarning = NSColor(srgbRed: 0.90, green: 0.65, blue: 0.0, alpha: 0.70)
-    private let colorCritical = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.25, alpha: 0.70)
+    private func render(_ metric: Metric) {
+        guard let button = statusItems[metric]?.button else { return }
 
-    private func setButtonTitle(_ button: NSStatusBarButton, text: String, color: NSColor) {
-        let attributes: [NSAttributedString.Key: Any] = [
-            .foregroundColor: color,
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        ]
-        button.attributedTitle = NSAttributedString(string: text, attributes: attributes)
-        button.image = nil
-    }
+        var text = metric.placeholder
+        var level = Level.unavailable
+        var tooltip = "Waiting for the first reading"
+        var alert: String?
 
-    func updateCapacityUI(for statusItem: NSStatusItem?, type: String, gbAvailable: Double, usedPercent: Double, warningKey: String, criticalKey: String) {
-        guard let button = statusItem?.button else { return }
+        switch metric {
+        case .hdd, .ram:
+            guard let reading = metric == .hdd ? hddReading : ramReading else { break }
+            let name = metric.rawValue
+            if UserDefaults.standard.bool(forKey: "showUsedPercent") {
+                let (warningKey, criticalKey) = metric == .hdd
+                    ? ("hddPercentWarning", "hddPercentCritical")
+                    : ("ramPercentWarning", "ramPercentCritical")
+                text = String(format: "%.0f%%", reading.usedPercent)
+                level = levelRising(reading.usedPercent, warningKey: warningKey, criticalKey: criticalKey, limit: 100)
+                alert = String(format: "%@ usage has reached %.0f%%.", name, reading.usedPercent)
+            } else {
+                let (warningKey, criticalKey) = metric == .hdd
+                    ? ("thresholdWarning", "thresholdCritical")
+                    : ("ramThresholdWarning", "ramThresholdCritical")
+                text = String(format: "%.1f GB", reading.availableGB)
+                level = levelFalling(reading.availableGB, warningKey: warningKey, criticalKey: criticalKey)
+                alert = String(format: "Your available %@ has dropped to %.1f GB remaining.", name, reading.availableGB)
+            }
+            tooltip = String(format: "%.1f GB available of %.1f GB (%.0f%% used)", reading.availableGB, reading.totalGB, reading.usedPercent)
+            if let pressure = reading.pressure {
+                tooltip += "\nMemory pressure: \(pressure)"
+            }
 
-        let warning = max(0.0, UserDefaults.standard.double(forKey: warningKey))
-        let critical = min(max(0.0, UserDefaults.standard.double(forKey: criticalKey)), warning)
+        case .cpu:
+            guard let usage = cpuReading else { break }
+            text = String(format: "%.0f%%", usage)
+            level = levelRising(usage, warningKey: "cpuThresholdWarning", criticalKey: "cpuThresholdCritical", limit: 100)
+            alert = String(format: "CPU usage has reached %.0f%%.", usage)
+            tooltip = "Total CPU usage, all cores"
 
-        var textColor = colorOptimal
-        if gbAvailable <= critical {
-            textColor = colorCritical
-            sendCriticalNotification(type: type, message: String(format: "Your available %@ has dropped to %.1f GB remaining.", type, gbAvailable))
-        } else if gbAvailable <= warning {
-            textColor = colorWarning
+        case .temp:
+            guard tempChecked else { break }
+            guard let temperature = tempReading, let celsius = tempSmoothed else {
+                tooltip = "No CPU temperature sensor found"
+                break
+            }
+            text = String(format: "%.0f°C", celsius)
+            level = levelRising(celsius, warningKey: "tempThresholdWarning", criticalKey: "tempThresholdCritical", limit: 130)
+            if tempCriticalCount >= Self.tempAlertReadings {
+                alert = String(format: "CPU temperature has stayed critical for %d readings (now %.0f°C).", tempCriticalCount, celsius)
+            }
+            tooltip = String(format: "Average of %d active CPU core sensors, last %d readings\nNow: %.0f°C, hottest core: %.0f°C (%@)",
+                             temperature.sensorCount, tempHistory.count, temperature.celsius, temperature.hottest, temperature.hottestKey)
         }
 
-        let showPercent = UserDefaults.standard.bool(forKey: "showUsedPercent")
-        let text = showPercent
-            ? String(format: "\(type): %.0f%%", usedPercent)
-            : String(format: "\(type): %.1f GB", gbAvailable)
-
-        setButtonTitle(button, text: text, color: textColor)
-    }
-
-    func updateCPUUI(usagePercent: Double) {
-        guard let button = cpuStatusItem?.button else { return }
-
-        let warning = min(100.0, max(0.0, UserDefaults.standard.double(forKey: "cpuThresholdWarning")))
-        let critical = min(100.0, max(warning, UserDefaults.standard.double(forKey: "cpuThresholdCritical")))
-
-        var textColor = colorOptimal
-        if usagePercent >= critical {
-            textColor = colorCritical
-            sendCriticalNotification(type: "CPU", message: String(format: "CPU usage has reached %.0f%%.", usagePercent))
-        } else if usagePercent >= warning {
-            textColor = colorWarning
+        setButtonTitle(button, metric: metric, text: text, level: level, tooltip: tooltip)
+        if level == .critical, let alert {
+            sendCriticalNotification(metric, message: alert)
         }
-
-        setButtonTitle(button, text: String(format: "CPU: %.0f%%", usagePercent), color: textColor)
     }
 
-    func updateTempUI(temperature: Double) {
-        guard let button = tempStatusItem?.button else { return }
+    /// Higher is worse (usage %, °C).
+    private func levelRising(_ value: Double, warningKey: String, criticalKey: String, limit: Double) -> Level {
+        let defaults = UserDefaults.standard
+        let warning = min(limit, max(0.0, defaults.double(forKey: warningKey)))
+        let critical = min(limit, max(warning, defaults.double(forKey: criticalKey)))
+        if value >= critical { return .critical }
+        if value >= warning { return .warning }
+        return .normal
+    }
 
-        let warning = min(130.0, max(0.0, UserDefaults.standard.double(forKey: "tempThresholdWarning")))
-        let critical = min(130.0, max(warning, UserDefaults.standard.double(forKey: "tempThresholdCritical")))
+    /// Lower is worse (available GB).
+    private func levelFalling(_ value: Double, warningKey: String, criticalKey: String) -> Level {
+        let defaults = UserDefaults.standard
+        let warning = max(0.0, defaults.double(forKey: warningKey))
+        let critical = min(max(0.0, defaults.double(forKey: criticalKey)), warning)
+        if value <= critical { return .critical }
+        if value <= warning { return .warning }
+        return .normal
+    }
 
-        var textColor = colorOptimal
-        if temperature >= critical {
-            textColor = colorCritical
-            sendCriticalNotification(type: "TEMP", message: String(format: "CPU temperature has reached %.0f°C.", temperature))
-        } else if temperature >= warning {
-            textColor = colorWarning
+    /// Template image, so the menu bar tints it for light and dark mode.
+    private static func icon(for metric: Metric) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
+        let image = NSImage(systemSymbolName: metric.symbolName, accessibilityDescription: metric.rawValue)?
+            .withSymbolConfiguration(config)
+        image?.isTemplate = true
+        return image
+    }
+
+    /// Redraws only when the text or color changed.
+    private func setButtonTitle(_ button: NSStatusBarButton, metric: Metric, text: String, level: Level, tooltip: String) {
+        if button.toolTip != tooltip {
+            button.toolTip = tooltip
         }
+        if let last = rendered[metric], last.text == text, last.level == level { return }
+        rendered[metric] = (text, level)
 
-        setButtonTitle(button, text: String(format: "TEMP: %.0f°C", temperature), color: textColor)
+        let color: NSColor
+        switch level {
+        case .normal:
+            // A plain title uses the menu bar's own text color (dark or light).
+            button.font = Self.font
+            button.title = text
+            return
+        case .warning: color = Self.colorWarning
+        case .critical: color = Self.colorCritical
+        case .unavailable: color = .secondaryLabelColor
+        }
+        button.attributedTitle = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: color])
     }
 
-    func sendCriticalNotification(type: String, message: String) {
+    private func sendCriticalNotification(_ metric: Metric, message: String) {
         let now = Date()
-        if let last = lastAlertTimes[type], now.timeIntervalSince(last) < 3600 { return }
-        lastAlertTimes[type] = now
+        if let last = lastAlertTimes[metric], now.timeIntervalSince(last) < 3600 { return }
+        lastAlertTimes[metric] = now
 
         let content = UNMutableNotificationContent()
-        content.title = "Critical \(type) Warning"
+        content.title = "Critical \(metric.rawValue) Warning"
         content.body = message
         content.sound = .default
 

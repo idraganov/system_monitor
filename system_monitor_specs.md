@@ -14,7 +14,7 @@ Swift is unquestionably the optimal choice for this application.
 ### 1. Persistent Menu Bar Interface
 - **Visual Indicators**: Separate text-based indicators in the menu bar for HDD, RAM, CPU, and TEMP (e.g., `HDD: 50.0 GB`, `RAM: 4.0 GB`, `CPU: 12%`, `TEMP: 52°C`). No icons are used. Compact 12pt font (midway size) with monospaced digits for stability.
 - **Dynamic Text Coloring**: The text dynamically shifts color based on custom thresholds:
-    - ⚪ **Optimal (White)**: Standard Apple UI-consistent white text within safe limits.
+    - ⚪ **Optimal**: Standard menu bar text color (adapts to light and dark menu bars) within safe limits.
     - 🟡 **Warning (Muted Yellow - 30% Transparency)**: Capacity/usage is past warning limits.
     - 🔴 **Critical (Muted Red - 30% Transparency)**: Capacity/usage is past critical limits.
 
@@ -22,19 +22,19 @@ Swift is unquestionably the optimal choice for this application.
 - **Architecture**: Swift-based background process ensuring minimal footprint.
 - **Polling Logic**: 
   - HDD: 5-minute intervals.
-  - RAM: 5-second intervals via `host_statistics64` Mach kernel bridge.
+  - RAM: 5-second intervals via `host_statistics64` Mach kernel bridge. Available = total − (app memory + wired + compressed), as in Activity Monitor.
   - CPU: 2-second intervals via `host_processor_info` Mach kernel bridge.
-  - TEMP: 5-second intervals via IOKit SMC (`AppleSMC` service).
+  - TEMP: 5-second intervals via IOKit SMC (`AppleSMC` service). Shows the average of the active CPU core sensors (sleeping cores are skipped), smoothed over the last 3 readings. The critical alert fires only after 3 critical readings in a row.
 - **Alerting System**: Automated macOS native notifications (pop-ups) triggered when metrics cross the critical threshold.
 
 ### 3. User Configuration (Settings Menu)
 Accessible via the 'Preferences...' menu item under any indicator, allowing for:
 - **Threshold Calibration**: Custom numeric input for HDD, RAM, CPU, and TEMP limits.
-    - HDD Defaults: Warning at 20 GB, Critical at 5 GB.
-    - RAM Defaults (optimized for 24 GB systems): Warning at 4.0 GB, Critical at 1.5 GB.
+    - HDD Defaults: Warning at 20 GB, Critical at 5 GB available (or 90% / 97% used in percent mode).
+    - RAM Defaults (optimized for 24 GB systems): Warning at 4.0 GB, Critical at 1.5 GB available (or 85% / 95% used in percent mode).
     - CPU Defaults: Warning at 80%, Critical at 95%.
     - TEMP Defaults: Warning at 80°C, Critical at 95°C.
-- **Visibility Toggles**: Toggle HDD, RAM, CPU, or TEMP indicators on or off. Quitting the last visible indicator cleanly exits the application.
+- **Visibility Toggles**: Toggle HDD, RAM, CPU, or TEMP indicators on or off. Hiding the last visible indicator from its menu cleanly exits the application; it is visible again on the next launch. In Preferences, the last visible indicator cannot be turned off.
 
 ## Design Philosophy & Recommendations
 - **Native Experience**: Adherence to Apple Human Interface Guidelines (HIG).

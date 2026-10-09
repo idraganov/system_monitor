@@ -5,20 +5,16 @@ import IOKit
 
 /// Matches the 80-byte struct expected by the AppleSMC kernel driver.
 /// Originally defined in Apple's PowerManagement project (v211, PrivateLib.c).
+/// Do not reorder or remove fields: unused ones (`vers`, `pLimitData`) keep the layout.
 private struct SMCParamStruct {
     enum Selector: UInt8 {
         case kSMCHandleYPCEvent  = 2
         case kSMCReadKey         = 5
-        case kSMCWriteKey        = 6
         case kSMCGetKeyFromIndex = 8
         case kSMCGetKeyInfo      = 9
     }
 
-    enum Result: UInt8 {
-        case kSMCSuccess     = 0
-        case kSMCError       = 1
-        case kSMCKeyNotFound = 132
-    }
+    static let kSMCSuccess: UInt8 = 0
 
     struct SMCVersion {
         var major: CUnsignedChar = 0
@@ -63,226 +59,206 @@ private struct SMCParamStruct {
 
 // MARK: - FourCharCode Helpers
 
-private extension FourCharCode {
-    init(fromString str: String) {
-        precondition(str.count == 4)
-        self = str.utf8.reduce(0) { sum, character in
-            return sum << 8 | UInt32(character)
-        }
-    }
+/// Packs up to 4 ASCII characters into a big-endian code, e.g. "Tp" -> 0x5470.
+private func smcCode(_ str: String) -> UInt32 {
+    str.utf8.reduce(0) { $0 << 8 | UInt32($1) }
+}
 
+private extension FourCharCode {
     func toString() -> String {
-        return String(describing: UnicodeScalar(self >> 24 & 0xff)!) +
-               String(describing: UnicodeScalar(self >> 16 & 0xff)!) +
-               String(describing: UnicodeScalar(self >> 8  & 0xff)!) +
-               String(describing: UnicodeScalar(self       & 0xff)!)
+        String(decoding: [UInt8(self >> 24 & 0xff), UInt8(self >> 16 & 0xff),
+                          UInt8(self >> 8 & 0xff), UInt8(self & 0xff)], as: UTF8.self)
     }
 }
 
 // MARK: - SMC Reader
 
-/// Reads sensor data from the Apple System Management Controller (SMC) via IOKit.
+/// CPU core temperatures at the time of the read.
+struct CPUTemperature {
+    /// Average of all active core sensors. Use this value for display and alerts.
+    let celsius: Double
+    /// Hottest single core sensor. It jumps 20-30 °C when one core wakes for a short task.
+    let hottest: Double
+    let hottestKey: String
+    let sensorCount: Int
+}
+
+/// Reads CPU temperature from the Apple System Management Controller (SMC) via IOKit.
 /// No root/sudo required. Does not work in sandboxed (App Store) builds.
-class SMCReader {
+///
+/// Not thread-safe: use one instance from one serial queue. The first read lists
+/// all SMC keys (about 0.6 s on an M4 Pro), so do not call it on the main thread.
+final class SMCReader: @unchecked Sendable {
+    private struct Sensor {
+        let key: UInt32
+        let dataType: UInt32
+        let dataSize: UInt32
+    }
+
+    private static let typeFlt = smcCode("flt ")
+    private static let typeSp78 = smcCode("sp78")
+
+    /// Values outside this range come from powered-down or unused sensors.
+    private static let validRange = 10.0...120.0
+
+    /// Wait this long before listing the SMC keys again when no sensor gave a value.
+    private static let rediscoveryDelay: TimeInterval = 300
+
     private var conn: io_connect_t = 0
-    private(set) var isConnected = false
-
-    /// CPU temperature SMC keys to try, in priority order.
-    /// Apple Silicon keys (Te0T, Tex0-3, etc.) first, then universal/Intel fallbacks.
-    private let cpuTemperatureKeys: [String] = [
-        // Apple Silicon CPU package & core die temperature sensors
-        "Te0T", "Tex0", "Tex1", "Tex2", "Tex3", "Te05", "Te04", "Te0S", "Ts0T", "Tsx0",
-        // Universal / Intel CPU sensors
-        "TC0P",  // CPU proximity
-        "TC0D",  // CPU die
-        "TC0E",  // CPU die alternative
-        "TC0F",  // CPU die alternative
-        "TCXC",  // CPU PECI (Platform Environment Control Interface)
-    ]
-
-    /// Cached key that successfully returned a temperature on this machine.
-    private var cachedKey: String?
+    private var sensors: [Sensor] = []
+    private var lastDiscovery: Date?
 
     init() {
         open()
     }
 
     deinit {
-        close()
-    }
-
-    // MARK: - Connection Lifecycle
-
-    private func open() {
-        let matching = IOServiceMatching("AppleSMC")
-        var iterator: io_iterator_t = 0
-
-        let result = IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator)
-        guard result == kIOReturnSuccess else {
-            print("[SMC] Error: IOServiceGetMatchingServices failed (\(result))")
-            return
-        }
-
-        let device = IOIteratorNext(iterator)
-        IOObjectRelease(iterator)
-
-        guard device != 0 else {
-            print("[SMC] Error: AppleSMC service not found")
-            return
-        }
-
-        let openResult = IOServiceOpen(device, mach_task_self_, 0, &conn)
-        IOObjectRelease(device)
-
-        guard openResult == kIOReturnSuccess else {
-            print("[SMC] Error: IOServiceOpen failed (\(openResult))")
-            return
-        }
-
-        isConnected = true
-    }
-
-    private func close() {
-        if isConnected {
+        if conn != 0 {
             IOServiceClose(conn)
-            isConnected = false
-        }
-    }
-
-    // MARK: - Raw SMC Communication
-
-    /// Makes a raw call to the SMC driver.
-    private func callSMC(_ inputStruct: inout SMCParamStruct) -> SMCParamStruct? {
-        var outputStruct = SMCParamStruct()
-        var outputSize = MemoryLayout<SMCParamStruct>.size
-
-        let result = IOConnectCallStructMethod(
-            conn,
-            UInt32(SMCParamStruct.Selector.kSMCHandleYPCEvent.rawValue),
-            &inputStruct,
-            MemoryLayout<SMCParamStruct>.size,
-            &outputStruct,
-            &outputSize
-        )
-
-        guard result == kIOReturnSuccess else { return nil }
-        return outputStruct
-    }
-
-    /// Gets key info (data type and size) for a given SMC key.
-    private func getKeyInfo(_ key: String) -> SMCParamStruct.SMCKeyInfoData? {
-        var input = SMCParamStruct()
-        input.key = FourCharCode(fromString: key)
-        input.data8 = SMCParamStruct.Selector.kSMCGetKeyInfo.rawValue
-
-        guard let output = callSMC(&input) else { return nil }
-        return output.keyInfo
-    }
-
-    /// Reads raw bytes for a given SMC key.
-    private func readRawKey(_ key: String) -> (bytes: [UInt8], dataType: UInt32, dataSize: IOByteCount32)? {
-        guard isConnected else { return nil }
-
-        // Step 1: Get key info to learn the data type and size
-        guard let keyInfo = getKeyInfo(key) else { return nil }
-
-        // Step 2: Read the actual value
-        var input = SMCParamStruct()
-        input.key = FourCharCode(fromString: key)
-        input.data8 = SMCParamStruct.Selector.kSMCReadKey.rawValue
-        input.keyInfo.dataSize = keyInfo.dataSize
-
-        guard let output = callSMC(&input) else { return nil }
-        guard output.result == SMCParamStruct.Result.kSMCSuccess.rawValue else { return nil }
-
-        // Extract bytes from the tuple into an array
-        let mirror = Mirror(reflecting: output.bytes)
-        let bytes = mirror.children.map { $0.value as! UInt8 }
-
-        return (bytes, keyInfo.dataType, keyInfo.dataSize)
-    }
-
-    // MARK: - Value Parsing
-
-    /// Reads an SMC key and returns its value as a Double.
-    /// Handles sp78 (signed 7.8 fixed-point) and flt (IEEE 754 float) data types.
-    func readKey(_ key: String) -> Double? {
-        guard let raw = readRawKey(key) else { return nil }
-
-        let dataTypeStr = raw.dataType.toString()
-
-        switch dataTypeStr {
-        case "sp78":
-            // Signed fixed-point: 7 bits integer + 8 bits fraction, with sign bit
-            // Total 16 bits (2 bytes). Value = raw_int16 / 256.0
-            guard raw.dataSize >= 2 else { return nil }
-            let rawInt = Int16(Int16(raw.bytes[0]) << 8 | Int16(raw.bytes[1]))
-            return Double(rawInt) / 256.0
-
-        case "flt ":
-            // IEEE 754 single-precision float (4 bytes, native byte order on Apple Silicon)
-            guard raw.dataSize >= 4 else { return nil }
-            var floatVal: Float = 0
-            var bytes = Array(raw.bytes.prefix(4))
-            memcpy(&floatVal, &bytes, 4)
-            return Double(floatVal)
-
-        case "sp87":
-            // Signed fixed-point: 8 bits integer + 7 bits fraction
-            guard raw.dataSize >= 2 else { return nil }
-            let rawInt = Int16(Int16(raw.bytes[0]) << 8 | Int16(raw.bytes[1]))
-            return Double(rawInt) / 128.0
-
-        case "sp5a":
-            // Signed fixed-point: 5 bits integer + 10 bits fraction
-            guard raw.dataSize >= 2 else { return nil }
-            let rawInt = Int16(Int16(raw.bytes[0]) << 8 | Int16(raw.bytes[1]))
-            return Double(rawInt) / 1024.0
-
-        case "sp69":
-            // Signed fixed-point: 6 bits integer + 9 bits fraction
-            guard raw.dataSize >= 2 else { return nil }
-            let rawInt = Int16(Int16(raw.bytes[0]) << 8 | Int16(raw.bytes[1]))
-            return Double(rawInt) / 512.0
-
-        case "ui8 ":
-            // Unsigned 8-bit integer
-            guard raw.dataSize >= 1 else { return nil }
-            return Double(raw.bytes[0])
-
-        case "ui16":
-            // Unsigned 16-bit integer
-            guard raw.dataSize >= 2 else { return nil }
-            return Double(UInt16(raw.bytes[0]) << 8 | UInt16(raw.bytes[1]))
-
-        default:
-            // Unknown type — try interpreting as sp78 if size is 2 (common for temp sensors)
-            if raw.dataSize == 2 {
-                let rawInt = Int16(Int16(raw.bytes[0]) << 8 | Int16(raw.bytes[1]))
-                return Double(rawInt) / 256.0
-            }
-            return nil
         }
     }
 
     // MARK: - CPU Temperature
 
-    /// Returns the CPU temperature in °C, or nil if unavailable.
-    /// Caches the working key after the first successful read for efficiency.
-    func getCPUTemperature() -> Double? {
-        // Fast path: use the cached key if we found one before
-        if let key = cachedKey, let temp = readKey(key), temp >= 15.0 && temp <= 125.0 {
-            return temp
+    /// Returns the average and the hottest of the active CPU core sensors, or nil if none is available.
+    func cpuTemperature() -> CPUTemperature? {
+        if sensors.isEmpty {
+            if let last = lastDiscovery, Date().timeIntervalSince(last) < Self.rediscoveryDelay {
+                return nil
+            }
+            discoverSensors()
         }
 
-        // Discovery: try each key until one works
-        for key in cpuTemperatureKeys {
-            if let temp = readKey(key), temp >= 15.0 && temp <= 125.0 {
-                cachedKey = key
-                return temp
+        // Sleeping cores read 0-5 °C and fall outside validRange, so the average uses only active cores.
+        var hottest: (celsius: Double, key: UInt32)?
+        var validCount = 0
+        var sum = 0.0
+        for sensor in sensors {
+            guard let celsius = read(sensor), Self.validRange.contains(celsius) else { continue }
+            validCount += 1
+            sum += celsius
+            if celsius > hottest?.celsius ?? -.infinity {
+                hottest = (celsius, sensor.key)
             }
         }
 
-        return nil
+        guard let hottest else {
+            // Keys can change after an OS update; list them again later.
+            sensors = []
+            return nil
+        }
+        return CPUTemperature(celsius: sum / Double(validCount), hottest: hottest.celsius,
+                              hottestKey: hottest.key.toString(), sensorCount: validCount)
+    }
+
+    /// Lists all SMC keys once and keeps the CPU temperature sensors this Mac has.
+    private func discoverSensors() {
+        lastDiscovery = Date()
+        guard conn != 0, let keyCount = readUInt32(smcCode("#KEY")) else { return }
+
+        var found: [Sensor] = []
+        for index in 0..<keyCount {
+            guard let key = key(at: index), Self.isCPUTemperatureKey(key),
+                  let info = keyInfo(key) else { continue }
+            let decodable = (info.dataType == Self.typeFlt && info.dataSize == 4)
+                         || (info.dataType == Self.typeSp78 && info.dataSize == 2)
+            if decodable {
+                found.append(Sensor(key: key, dataType: info.dataType, dataSize: info.dataSize))
+            }
+        }
+
+        // Apple Silicon: Tpx*/Tex* hold the hottest value of each CPU cluster. They would count
+        // the same cores twice in the average, so keep only the per-core keys.
+        sensors = found.filter { $0.key >> 8 != smcCode("Tpx") && $0.key >> 8 != smcCode("Tex") }
+    }
+
+    private static func isCPUTemperatureKey(_ key: UInt32) -> Bool {
+        let prefix = key >> 16
+        #if arch(arm64)
+        // Apple Silicon CPU core sensors: Tp* and Te* (M1-M4), Tf* (M3 performance cores).
+        return prefix == smcCode("Tp") || prefix == smcCode("Te") || prefix == smcCode("Tf")
+        #else
+        // Intel: TC0P/TC0D/TC0E/TC0F (proximity/die), TC1C...TCnC (cores), TCXC (PECI).
+        let third = UInt8(key >> 8 & 0xff)
+        return prefix == smcCode("TC") && ((UInt8(ascii: "0")...UInt8(ascii: "9")).contains(third) || key == smcCode("TCXC"))
+        #endif
+    }
+
+    // MARK: - Connection
+
+    private func open() {
+        let device = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+        guard device != 0 else {
+            print("[SMC] Error: AppleSMC service not found")
+            return
+        }
+        defer { IOObjectRelease(device) }
+
+        let result = IOServiceOpen(device, mach_task_self_, 0, &conn)
+        if result != kIOReturnSuccess {
+            print("[SMC] Error: IOServiceOpen failed (\(result))")
+            conn = 0
+        }
+    }
+
+    // MARK: - Raw SMC Communication
+
+    /// Makes one call to the SMC driver. Returns nil if the call or the SMC reports an error.
+    private func call(_ input: inout SMCParamStruct) -> SMCParamStruct? {
+        guard conn != 0 else { return nil }
+        var output = SMCParamStruct()
+        var outputSize = MemoryLayout<SMCParamStruct>.size
+
+        let result = IOConnectCallStructMethod(
+            conn,
+            UInt32(SMCParamStruct.Selector.kSMCHandleYPCEvent.rawValue),
+            &input,
+            MemoryLayout<SMCParamStruct>.size,
+            &output,
+            &outputSize
+        )
+
+        guard result == kIOReturnSuccess, output.result == SMCParamStruct.kSMCSuccess else { return nil }
+        return output
+    }
+
+    private func key(at index: UInt32) -> UInt32? {
+        var input = SMCParamStruct()
+        input.data8 = SMCParamStruct.Selector.kSMCGetKeyFromIndex.rawValue
+        input.data32 = index
+        return call(&input)?.key
+    }
+
+    private func keyInfo(_ key: UInt32) -> SMCParamStruct.SMCKeyInfoData? {
+        var input = SMCParamStruct()
+        input.key = key
+        input.data8 = SMCParamStruct.Selector.kSMCGetKeyInfo.rawValue
+        return call(&input)?.keyInfo
+    }
+
+    private func readBytes(_ key: UInt32, size: UInt32) -> SMCParamStruct? {
+        var input = SMCParamStruct()
+        input.key = key
+        input.data8 = SMCParamStruct.Selector.kSMCReadKey.rawValue
+        input.keyInfo.dataSize = size
+        return call(&input)
+    }
+
+    /// Reads a 4-byte big-endian unsigned key such as "#KEY" (number of keys).
+    private func readUInt32(_ key: UInt32) -> UInt32? {
+        guard let info = keyInfo(key), info.dataSize == 4,
+              let b = readBytes(key, size: 4)?.bytes else { return nil }
+        return UInt32(b.0) << 24 | UInt32(b.1) << 16 | UInt32(b.2) << 8 | UInt32(b.3)
+    }
+
+    /// Reads a sensor with its cached type and size: one SMC call, no allocations.
+    private func read(_ sensor: Sensor) -> Double? {
+        guard let b = readBytes(sensor.key, size: sensor.dataSize)?.bytes else { return nil }
+        if sensor.dataType == Self.typeFlt {
+            // IEEE 754 single-precision float, little-endian
+            return Double(Float(bitPattern: UInt32(b.0) | UInt32(b.1) << 8 | UInt32(b.2) << 16 | UInt32(b.3) << 24))
+        }
+        // sp78: signed fixed-point, 8 fraction bits, big-endian
+        return Double(Int16(bitPattern: UInt16(b.0) << 8 | UInt16(b.1))) / 256.0
     }
 }
