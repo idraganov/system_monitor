@@ -3,7 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP_NAME="System_Monitor"
-APP_DIR="${APP_NAME}.app"
+FINAL_APP="${APP_NAME}.app"
+
+# Build in a temporary folder. The existing app is replaced only when everything worked.
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+APP_DIR="$WORK_DIR/${APP_NAME}.app"
 CONTENTS_DIR="${APP_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
@@ -15,9 +20,7 @@ echo "Building $APP_NAME..."
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 # Generate all standard macOS icon sizes from the selected Pulse artwork.
-ICON_WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$ICON_WORK_DIR"' EXIT
-ICONSET_DIR="$ICON_WORK_DIR/AppIcon.iconset"
+ICONSET_DIR="$WORK_DIR/AppIcon.iconset"
 mkdir -p "$ICONSET_DIR"
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" assets/AppIcon.png --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
@@ -43,9 +46,9 @@ cat <<EOF > "$CONTENTS_DIR/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1</string>
+    <string>1.2</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>${MIN_MACOS}</string>
     <key>LSUIElement</key>
@@ -59,12 +62,16 @@ echo "Compiling Swift code..."
 if ! swiftc -O -parse-as-library \
         -target "$(uname -m)-apple-macos${MIN_MACOS}" \
         -o "$MACOS_DIR/SystemMonitor" \
-        main.swift smc_reader.swift -framework IOKit; then
+        *.swift -framework IOKit; then
     echo "❌ Build failed."
     exit 1
 fi
 
-# Ad-hoc sign the whole bundle so Launch at Login and notifications see a consistent identity
+# Ad-hoc sign the whole bundle. The signature changes with every build, so macOS can ask for permissions again.
 codesign --force --sign - "$APP_DIR"
+codesign --verify --strict "$APP_DIR"
 
-echo "✅ Build complete! You can now run '$APP_DIR'"
+rm -rf "$FINAL_APP"
+mv "$APP_DIR" "$FINAL_APP"
+
+echo "✅ Build complete! You can now run '$FINAL_APP'"
