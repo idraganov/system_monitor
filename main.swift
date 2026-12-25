@@ -959,18 +959,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return "Last \(Int((seconds / 86_400).rounded())) days"
     }
 
-    private func graph(for metric: Metric) -> GraphData {
+    private func graph(for metric: Metric) -> GraphData? {
         let interval = UserDefaults.standard.double(forKey: metric.pollKey)
         let points = history[metric]?.points ?? []
         switch metric {
-        case .hdd:
-            // The last 7 days from the hourly log, plus the current value.
-            let now = Date().timeIntervalSince1970
-            var week = diskLog.points.filter { $0.time > now - 7 * 86_400 }
-            if let reading = hddReading { week.append(HistoryPoint(time: now, value: reading.availableGB)) }
-            let low = week.map(\.value).min() ?? 0, high = week.map(\.value).max() ?? 1
-            let padding = max(1, (high - low) * 0.15)   // at least 1 GB, so noise does not look like a big change
-            return GraphData(points: week, range: (low - padding)...(high + padding), maximumGap: .infinity)
+        case .hdd: return nil   // storage changes too slowly for a graph; the menu shows the trend as text
         case .ram, .cpu:
             return GraphData(points: points, range: 0...100, maximumGap: max(60, interval * 3))
         case .temp:

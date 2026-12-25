@@ -26,10 +26,11 @@ struct MetricHistory {
     }
 }
 
-/// Available disk space, one sample per hour for 30 days. Saved to disk, so trends survive a restart.
+/// Available disk space, one sample per hour for 8 days (about 10 KB).
+/// Saved to disk, so the trend survives a restart.
 final class DiskLog {
     private static let interval: TimeInterval = 3600
-    private static let maximumAge: TimeInterval = 30 * 86_400
+    private static let maximumAge: TimeInterval = 8 * 86_400
 
     private let url: URL
     private(set) var points: [HistoryPoint] = []
@@ -67,7 +68,7 @@ final class DiskLog {
         return availableGB - nearest.value
     }
 
-    /// Lines for the menu, e.g. ("Since yesterday", "12.0 GB less").
+    /// Lines for the menu, e.g. ("Since yesterday", "12.0 GB less"). Empty until there is enough data.
     func trend(availableGB: Double, now: TimeInterval) -> [(String, String)] {
         var rows: [(String, String)] = []
         if let day = change(of: availableGB, since: 86_400, tolerance: 6 * 3600, now: now) {
@@ -75,13 +76,6 @@ final class DiskLog {
         }
         if let week = change(of: availableGB, since: 7 * 86_400, tolerance: 86_400, now: now) {
             rows.append(("Since last week", Self.describe(week)))
-        }
-        if rows.isEmpty {
-            if let first = points.first, now - first.time >= Self.interval {
-                rows.append(("Since \(Int((now - first.time) / 3600)) h ago", Self.describe(availableGB - first.value)))
-            } else {
-                rows.append(("Trend", "Collecting data"))
-            }
         }
         return rows
     }
