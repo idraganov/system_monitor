@@ -38,6 +38,10 @@ enum Metric: String, CaseIterable {
         }
     }
 
+    var alertEnabledKey: String { "\(rawValue.lowercased())AlertEnabled" }
+    /// Seconds the metric must stay critical before it sends an alert.
+    var alertDelayKey: String { "\(rawValue.lowercased())AlertDelay" }
+
     var minimumPollInterval: Double { self == .hdd ? 10.0 : 1.0 }
 
     var placeholder: String {
@@ -45,7 +49,16 @@ enum Metric: String, CaseIterable {
         case .hdd, .ram:
             return UserDefaults.standard.bool(forKey: "showUsedPercent") ? "--%" : "-- GB"
         case .cpu: return "--%"
-        case .temp: return "--°C"
+        case .temp: return Temperature.usesFahrenheit ? "--°F" : "--°C"
+        }
+    }
+
+    var fullName: String {
+        switch self {
+        case .hdd: return "Storage"
+        case .ram: return "Memory"
+        case .cpu: return "CPU"
+        case .temp: return "CPU Temperature"
         }
     }
 
@@ -57,6 +70,34 @@ enum Metric: String, CaseIterable {
         case .cpu: return "cpu"
         case .temp: return "thermometer.medium"
         }
+    }
+}
+
+enum DisplayMode: String, CaseIterable {
+    case separate, combined, problems
+
+    static var current: DisplayMode {
+        DisplayMode(rawValue: UserDefaults.standard.string(forKey: "displayMode") ?? "") ?? .separate
+    }
+
+    var title: String {
+        switch self {
+        case .separate: return "Separate items"
+        case .combined: return "One combined item"
+        case .problems: return "Only problems"
+        }
+    }
+}
+
+/// Values and limits are always stored in °C. Only the display changes.
+enum Temperature {
+    static var usesFahrenheit: Bool { UserDefaults.standard.bool(forKey: "showFahrenheit") }
+
+    static func toFahrenheit(_ celsius: Double) -> Double { celsius * 9 / 5 + 32 }
+    static func toCelsius(_ fahrenheit: Double) -> Double { (fahrenheit - 32) * 5 / 9 }
+
+    static func text(_ celsius: Double) -> String {
+        usesFahrenheit ? String(format: "%.0f°F", toFahrenheit(celsius)) : String(format: "%.0f°C", celsius)
     }
 }
 
@@ -93,6 +134,10 @@ private let defaultSettings: [String: Any] = [
     "ramPollInterval": 5.0,
     "cpuPollInterval": 2.0,
     "tempPollInterval": 5.0,
+    "displayMode": DisplayMode.separate.rawValue,
+    "showFahrenheit": false,
+    "hddAlertEnabled": true, "ramAlertEnabled": true, "cpuAlertEnabled": true, "tempAlertEnabled": true,
+    "hddAlertDelay": 0.0, "ramAlertDelay": 10.0, "cpuAlertDelay": 30.0, "tempAlertDelay": 30.0,
 ]
 
 /// The settings that change what the menu bar shows. Compared on every UserDefaults change,
@@ -102,6 +147,8 @@ private struct SettingsSnapshot: Equatable {
     var intervals: [Double]
     var thresholds: [Double]
     var showUsedPercent: Bool
+    var showFahrenheit: Bool
+    var mode: DisplayMode
 
     static func current() -> SettingsSnapshot {
         let defaults = UserDefaults.standard
@@ -109,7 +156,9 @@ private struct SettingsSnapshot: Equatable {
             visible: Metric.allCases.filter { defaults.bool(forKey: $0.showKey) },
             intervals: Metric.allCases.map { defaults.double(forKey: $0.pollKey) },
             thresholds: thresholdKeys.map { defaults.double(forKey: $0) },
-            showUsedPercent: defaults.bool(forKey: "showUsedPercent")
+            showUsedPercent: defaults.bool(forKey: "showUsedPercent"),
+            showFahrenheit: Temperature.usesFahrenheit,
+            mode: .current
         )
     }
 }
@@ -171,6 +220,20 @@ struct SettingsView: View {
     @AppStorage("ramPollInterval") private var ramPollInterval: Double = 5.0
     @AppStorage("cpuPollInterval") private var cpuPollInterval: Double = 2.0
     @AppStorage("tempPollInterval") private var tempPollInterval: Double = 5.0
+
+    @AppStorage("displayMode") private var displayMode: DisplayMode = .separate
+    @AppStorage("showFahrenheit") private var showFahrenheit: Bool = false
+
+    @AppStorage("hddAlertEnabled") private var hddAlertEnabled: Bool = true
+    @AppStorage("ramAlertEnabled") private var ramAlertEnabled: Bool = true
+    @AppStorage("cpuAlertEnabled") private var cpuAlertEnabled: Bool = true
+    @AppStorage("tempAlertEnabled") private var tempAlertEnabled: Bool = true
+    @AppStorage("hddAlertDelay") private var hddAlertDelay: Double = 0
+    @AppStorage("ramAlertDelay") private var ramAlertDelay: Double = 10
+    @AppStorage("cpuAlertDelay") private var cpuAlertDelay: Double = 30
+    @AppStorage("tempAlertDelay") private var tempAlertDelay: Double = 30
+
+    @State private var isConfirmingReset = false
 
     @ObservedObject var status: SystemStatus
 
@@ -240,6 +303,34 @@ struct SettingsView: View {
         }
     }
 
+    private func alertRow(_ metric: Metric, isOn: Binding<Bool>, delay: Binding<Double>) -> some View {
+        HStack {
+            Toggle(metric.rawValue, isOn: isOn)
+            Spacer()
+            Text("after")
+                .foregroundColor(.secondary)
+            NumberField(value: delay, range: 0...3600, label: "\(metric.rawValue) alert delay in seconds")
+                .frame(width: 70)
+                .disabled(!isOn.wrappedValue)
+            Text("s")
+                .foregroundColor(.secondary)
+        }
+    }
+
+    /// Shows a stored °C limit in the selected unit.
+    private func temperatureBinding(_ celsius: Binding<Double>) -> Binding<Double> {
+        guard showFahrenheit else { return celsius }
+        return Binding(
+            get: { Temperature.toFahrenheit(celsius.wrappedValue) },
+            set: { celsius.wrappedValue = Temperature.toCelsius($0) }
+        )
+    }
+
+    private func resetToDefaults() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        defaultSettings.keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
@@ -262,6 +353,15 @@ struct SettingsView: View {
                 Text("General")
                     .font(.headline)
                 VStack(alignment: .leading, spacing: 10) {
+                    Picker("Menu bar:", selection: $displayMode) {
+                        ForEach(DisplayMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    if displayMode == .problems {
+                        Text("Shows one small icon. A value appears only when it is past its Warning limit.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Toggle("Show temperature in °F", isOn: $showFahrenheit)
                     Toggle("Show used % instead of available GB", isOn: $showUsedPercent)
                     Toggle("Launch at Login", isOn: launchAtLoginBinding)
                     if status.loginItemStatus == .requiresApproval {
@@ -307,7 +407,25 @@ struct SettingsView: View {
 
                 Divider()
 
-                thresholdSection("TEMP Thresholds (°C, average of active CPU cores)", warning: $tempThresholdWarning, critical: $tempThresholdCritical, range: 0...130, note: Self.tempNote)
+                thresholdSection("TEMP Thresholds (\(showFahrenheit ? "°F" : "°C"), average of active CPU cores)",
+                                 warning: temperatureBinding($tempThresholdWarning), critical: temperatureBinding($tempThresholdCritical),
+                                 range: showFahrenheit ? 32...266 : 0...130, note: Self.tempNote)
+
+                Divider()
+
+                Text("Alerts")
+                    .font(.headline)
+                VStack(alignment: .leading, spacing: 10) {
+                    alertRow(.hdd, isOn: $hddAlertEnabled, delay: $hddAlertDelay)
+                    alertRow(.ram, isOn: $ramAlertEnabled, delay: $ramAlertDelay)
+                    alertRow(.cpu, isOn: $cpuAlertEnabled, delay: $cpuAlertDelay)
+                    alertRow(.temp, isOn: $tempAlertEnabled, delay: $tempAlertDelay)
+                    Text("Sends one notification when a value stays Critical for this time. To pause all alerts, use Snooze Alerts in the menu.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 5)
 
                 Divider()
 
@@ -320,6 +438,15 @@ struct SettingsView: View {
                     intervalRow(.temp, value: $tempPollInterval)
                 }
                 .padding(.horizontal, 5)
+
+                Divider()
+
+                Button("Reset to Defaults…") { isConfirmingReset = true }
+                    .confirmationDialog("Reset all settings to their defaults?", isPresented: $isConfirmingReset) {
+                        Button("Reset", role: .destructive, action: resetToDefaults)
+                    } message: {
+                        Text("Limits, alerts, intervals and display options change back. Launch at Login does not change.")
+                    }
             }
             .padding(20)
         }
@@ -338,6 +465,7 @@ struct CapacityReading {
     let totalGB: Double
     let usedPercent: Double
     var pressure: MemoryPressure?
+    var swapUsedGB: Double?
 }
 
 /// `kern.memorystatus_vm_pressure_level`, the state behind the color in Activity Monitor.
@@ -425,11 +553,29 @@ final class CPUSampler {
 }
 
 // MARK: - Main Application Delegate
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
     private static let additionalIconSpacing: CGFloat = 5
 
+    /// The metrics that are measured and shown, in any display mode.
+    private var activeMetrics: Set<Metric> = []
+    private var sortedMetrics: [Metric] { Metric.allCases.filter(activeMetrics.contains) }
+    /// One item per metric (`DisplayMode.separate`).
     private var statusItems: [Metric: NSStatusItem] = [:]
+    /// The only item in the other display modes.
+    private var combinedItem: NSStatusItem?
+    private var renderedCombined = ""
+    /// "Only problems" keeps a value visible for a short time after it is back to normal, so it does not flicker.
+    private var problemVisibleUntil: [Metric: TimeInterval] = [:]
+    private static let problemHoldTime: TimeInterval = 30
+
+    private var history: [Metric: MetricHistory] = [:]
+    private let diskLog = DiskLog(url: DiskLog.defaultURL())
+
+    private var openPanel: (view: MenuPanelView, metric: Metric?)?
+    private var processTimer: Timer?
+    private var topCPU: [ProcessUsage]?
+    private var topMemory: [ProcessUsage]?
     private var timers: [Metric: Timer] = [:]
     private var rendered: [Metric: (text: String, level: Level)] = [:]
     private var settingsWindow: NSWindow?
@@ -439,15 +585,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     private var settingsChangedAgain = false
 
     private var alertTrackers: [Metric: AlertTracker] = [:]
-
-    /// How long a metric must stay critical before it sends an alert.
-    private static func alertSustain(for metric: Metric) -> TimeInterval {
-        switch metric {
-        case .hdd: return 0
-        case .ram: return 10
-        case .cpu, .temp: return 30
-        }
-    }
 
     private let host = mach_host_self()
     private let cpuSampler = CPUSampler()
@@ -483,11 +620,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
 
         applySettings()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: UserDefaults.didChangeNotification, object: nil)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         settingsWindow?.makeFirstResponder(nil)   // save a number that is still being edited
+    }
+
+    /// Values from before sleep are old, and the HDD timer could need 5 more minutes.
+    @objc private func didWake() {
+        cpuSampler.reset()
+        tempHistory = []
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            self.sortedMetrics.forEach(self.measure)
+        }
     }
 
     /// Not visible (the app has no Dock icon), but it gives the settings window its keyboard shortcuts.
@@ -540,44 +687,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             let old = appliedSettings
             appliedSettings = new
 
-            if old?.visible != new.visible || old?.intervals != new.intervals {
-                updateStatusItems(visible: new.visible)
+            if old?.visible != new.visible || old?.intervals != new.intervals || old?.mode != new.mode {
+                updateStatusItems(visible: new.visible, mode: new.mode)
                 restartTimers()
             }
             // Thresholds or display mode may have changed: redraw from the last readings.
-            statusItems.keys.forEach(render)
+            sortedMetrics.forEach(render)
         } while settingsChangedAgain
     }
 
-    private func updateStatusItems(visible: [Metric]) {
+    private func updateStatusItems(visible: [Metric], mode: DisplayMode) {
         guard !visible.isEmpty else {
             quitApp()
             return
         }
 
         for metric in Metric.allCases where !visible.contains(metric) {
+            clearReading(metric)
+        }
+        let added = visible.filter { !activeMetrics.contains($0) }
+        activeMetrics = Set(visible)
+
+        for metric in Metric.allCases where mode != .separate || !visible.contains(metric) {
             if let item = statusItems.removeValue(forKey: metric) {
                 NSStatusBar.system.removeStatusItem(item)
             }
             rendered[metric] = nil
-            clearReading(metric)
         }
 
-        for metric in visible where statusItems[metric] == nil {
+        if mode == .separate {
+            if let item = combinedItem {
+                combinedItem = nil
+                NSStatusBar.system.removeStatusItem(item)
+            }
+            for metric in visible where statusItems[metric] == nil {
+                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                item.menu = createMenu(for: metric)
+                item.button?.font = Self.font
+                item.button?.image = Self.icon(for: metric)
+                item.button?.imagePosition = .imageLeading
+                item.button?.title = metric.placeholder
+                statusItems[metric] = item
+            }
+        } else if combinedItem == nil {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            item.menu = createMenu(for: metric)
-            item.button?.font = Self.font
-            item.button?.image = Self.icon(for: metric)
-            item.button?.imagePosition = .imageLeading
-            item.button?.title = metric.placeholder
-            statusItems[metric] = item
-            measure(metric)
+            item.menu = createMenu(for: nil)
+            item.button?.imagePosition = .imageOnly
+            combinedItem = item
+            renderedCombined = ""
         }
+        added.forEach(measure)
     }
 
     /// An indicator that is shown again must not start with an old value.
     private func clearReading(_ metric: Metric) {
         alertTrackers[metric] = nil
+        history[metric] = nil
+        problemVisibleUntil[metric] = nil
         switch metric {
         case .hdd: hddReading = nil
         case .ram: ramReading = nil
@@ -596,7 +762,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         timers.values.forEach { $0.invalidate() }
         timers.removeAll()
 
-        for metric in statusItems.keys {
+        for metric in activeMetrics {
             let interval = max(metric.minimumPollInterval, UserDefaults.standard.double(forKey: metric.pollKey))
             let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
                 self?.measure(metric)
@@ -608,28 +774,233 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         }
     }
 
-    private func createMenu(for metric: Metric) -> NSMenu {
-        let menu = NSMenu()
-        let items = [
-            NSMenuItem(title: "Preferences", action: #selector(openSettings), keyEquivalent: ""),
-            NSMenuItem(title: "Check Now", action: #selector(manualCheck), keyEquivalent: ""),
-            NSMenuItem.separator(),
-            NSMenuItem(title: "Hide \(metric.rawValue) Indicator", action: #selector(hideIndicator(_:)), keyEquivalent: ""),
-            NSMenuItem.separator(),
-            NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q"),
-        ]
-        items[3].representedObject = metric.rawValue
-        for item in items {
+    // MARK: - Menu
+
+    /// `metric` is nil for the combined item. The content is made in `menuNeedsUpdate`.
+    private final class MetricMenu: NSMenu {
+        var metric: Metric?
+    }
+
+    private func createMenu(for metric: Metric?) -> NSMenu {
+        let menu = MetricMenu()
+        menu.metric = metric
+        menu.autoenablesItems = false
+        menu.delegate = self
+        return menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard let menu = menu as? MetricMenu else { return }
+        menu.removeAllItems()
+
+        func add(_ title: String, _ action: Selector, key: String = "", value: Any? = nil, to target: NSMenu? = nil) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.target = self
+            item.representedObject = value
+            (target ?? menu).addItem(item)
+        }
+
+        let panelItem = NSMenuItem()
+        let panel = MenuPanelView(sections: panelSections(for: menu.metric), compact: menu.metric == nil)
+        panelItem.view = panel
+        menu.addItem(panelItem)
+
+        menu.addItem(.separator())
+        if menu.metric != .hdd {
+            add("Open Activity Monitor", #selector(openActivityMonitor))
+        }
+        if menu.metric == .hdd || (menu.metric == nil && activeMetrics.contains(.hdd)) {
+            add("Open Storage Settings", #selector(openStorageSettings))
+        }
+        add("Check Now", #selector(manualCheck))
+
+        menu.addItem(.separator())
+        if let until = snoozedUntil {
+            let day = Calendar.current.isDateInToday(until) ? "" : "tomorrow, "
+            let info = NSMenuItem(title: "Alerts snoozed until \(day)\(until.formatted(date: .omitted, time: .shortened))", action: nil, keyEquivalent: "")
+            info.isEnabled = false
+            menu.addItem(info)
+            add("Resume Alerts", #selector(resumeAlerts))
+        } else {
+            let choices = NSMenu()
+            add("For 1 Hour", #selector(snoozeAlerts(_:)), value: Date().addingTimeInterval(3600), to: choices)
+            add("For 4 Hours", #selector(snoozeAlerts(_:)), value: Date().addingTimeInterval(4 * 3600), to: choices)
+            if let morning = Calendar.current.nextDate(after: Calendar.current.startOfDay(for: Date()).addingTimeInterval(86_400 - 1),
+                                                       matching: DateComponents(hour: 8), matchingPolicy: .nextTime) {
+                add("Until Tomorrow, \(morning.formatted(date: .omitted, time: .shortened))", #selector(snoozeAlerts(_:)), value: morning, to: choices)
+            }
+            let item = NSMenuItem(title: "Snooze Alerts", action: nil, keyEquivalent: "")
+            item.submenu = choices
             menu.addItem(item)
         }
-        return menu
+
+        menu.addItem(.separator())
+        add("Preferences…", #selector(openSettings), key: ",")
+        if let metric = menu.metric {
+            add("Hide \(metric.rawValue) Indicator", #selector(hideIndicator(_:)), value: metric.rawValue)
+        }
+        add("Quit", #selector(quitApp), key: "q")
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard let menu = menu as? MetricMenu else { return }
+        let metric = menu.metric
+        topCPU = nil
+        topMemory = nil
+        if let panel = menu.items.first?.view as? MenuPanelView {
+            openPanel = (panel, metric)
+            refreshPanel()
+        }
+        fetchProcesses(for: metric)
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.fetchProcesses(for: metric) }
+        RunLoop.main.add(timer, forMode: .common)
+        processTimer?.invalidate()
+        processTimer = timer
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard let menu = menu as? MetricMenu, let panel = openPanel, panel.metric == menu.metric else { return }
+        processTimer?.invalidate()
+        processTimer = nil
+        openPanel = nil
+    }
+
+    private static func showsTopCPU(_ metric: Metric?) -> Bool { metric != .hdd && metric != .ram }
+    private static func showsTopMemory(_ metric: Metric?) -> Bool { metric == nil || metric == .ram }
+
+    private func fetchProcesses(for metric: Metric?) {
+        if Self.showsTopCPU(metric) {
+            TopProcesses.fetch(.cpu) { [weak self] in
+                self?.topCPU = $0
+                self?.refreshPanel()
+            }
+        }
+        if Self.showsTopMemory(metric) {
+            TopProcesses.fetch(.memory) { [weak self] in
+                self?.topMemory = $0
+                self?.refreshPanel()
+            }
+        }
+    }
+
+    private func refreshPanel() {
+        guard let panel = openPanel else { return }
+        panel.view.show(panelSections(for: panel.metric), compact: panel.metric == nil)
+    }
+
+    private func panelSections(for metric: Metric?) -> [PanelSection] {
+        var sections = (metric.map { [$0] } ?? sortedMetrics).map { panelSection(for: $0, detailed: metric != nil) }
+        if Self.showsTopCPU(metric) {
+            sections.append(processSection("Top CPU", topCPU, caption: metric == nil ? nil : "100% is one full core"))
+        }
+        if Self.showsTopMemory(metric) {
+            sections.append(processSection("Top Memory", topMemory, caption: nil))
+        }
+        return sections
+    }
+
+    /// Always the same number of rows, so the menu does not change its height.
+    private func processSection(_ title: String, _ processes: [ProcessUsage]?, caption: String?) -> PanelSection {
+        var rows = (processes ?? []).map { ($0.name, $0.value) }
+        if rows.isEmpty {
+            rows.append((processes == nil ? "Measuring…" : "Not available", ""))
+        }
+        while rows.count < TopProcesses.count { rows.append((" ", "")) }
+        return PanelSection(title: title, rows: rows, caption: caption)
+    }
+
+    private func panelSection(for metric: Metric, detailed: Bool) -> PanelSection {
+        let display = makeDisplay(for: metric)
+        var section = PanelSection(title: metric.fullName, value: display.text, level: display.level)
+        section.graph = graph(for: metric)
+        guard detailed else { return section }
+
+        if let first = section.graph?.points.first?.time {
+            section.caption = Self.spanText(Date().timeIntervalSince1970 - first)
+        }
+        switch metric {
+        case .hdd:
+            guard let reading = hddReading else { break }
+            section.rows = [("Available", String(format: "%.1f GB of %.1f GB", reading.availableGB, reading.totalGB)),
+                            ("Used", String(format: "%.0f%%", reading.usedPercent))]
+                + diskLog.trend(availableGB: reading.availableGB, now: Date().timeIntervalSince1970)
+        case .ram:
+            guard let reading = ramReading else { break }
+            section.rows = [("Available", String(format: "%.1f GB of %.1f GB", reading.availableGB, reading.totalGB)),
+                            ("Used", String(format: "%.0f%%", reading.usedPercent)),
+                            ("Memory pressure", reading.pressure?.name ?? "Unknown"),
+                            ("Swap used", reading.swapUsedGB.map { String(format: "%.1f GB", $0) } ?? "Unknown")]
+        case .cpu:
+            var load = [0.0, 0.0, 0.0]
+            getloadavg(&load, 3)
+            section.rows = [("Cores", "\(ProcessInfo.processInfo.activeProcessorCount)"),
+                            ("Load average (1, 5, 15 min)", String(format: "%.1f  %.1f  %.1f", load[0], load[1], load[2]))]
+        case .temp:
+            guard let temperature = tempReading else { break }
+            section.rows = [("Hottest sensor", Temperature.text(temperature.hottest)),
+                            ("macOS thermal state", Self.thermalStateName)]
+        }
+        return section
+    }
+
+    private static var thermalStateName: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "Normal"
+        case .fair: return "Fair"
+        case .serious: return "Serious"
+        case .critical: return "Critical"
+        @unknown default: return "Unknown"
+        }
+    }
+
+    private static func spanText(_ seconds: TimeInterval) -> String {
+        if seconds < 5400 { return "Last \(max(1, Int((seconds / 60).rounded()))) min" }
+        if seconds < 2 * 86_400 { return "Last \(Int((seconds / 3600).rounded())) h" }
+        return "Last \(Int((seconds / 86_400).rounded())) days"
+    }
+
+    private func graph(for metric: Metric) -> GraphData? {
+        let interval = UserDefaults.standard.double(forKey: metric.pollKey)
+        let points = history[metric]?.points ?? []
+        switch metric {
+        case .hdd: return nil   // storage changes too slowly for a graph; the menu shows the trend as text
+        case .ram, .cpu:
+            return GraphData(points: points, range: 0...100, maximumGap: max(60, interval * 3))
+        case .temp:
+            return GraphData(points: points, range: 30...110, maximumGap: max(60, interval * 3))
+        }
+    }
+
+    @objc private func openActivityMonitor() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
+    }
+
+    @objc private func openStorageSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.settings.Storage") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Snooze
+
+    private var snoozedUntil: Date? {
+        let until = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "alertsSnoozedUntil"))
+        return until > Date() ? until : nil
+    }
+
+    @objc private func snoozeAlerts(_ sender: NSMenuItem) {
+        guard let until = sender.representedObject as? Date else { return }
+        UserDefaults.standard.set(until.timeIntervalSince1970, forKey: "alertsSnoozedUntil")
+    }
+
+    @objc private func resumeAlerts() {
+        UserDefaults.standard.removeObject(forKey: "alertsSnoozedUntil")
     }
 
     @objc private func hideIndicator(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let metric = Metric(rawValue: raw) else { return }
         // Hiding the last indicator quits, but keeps it visible for the next launch.
-        if statusItems.count <= 1 {
+        if activeMetrics.count <= 1 {
             quitApp()
             return
         }
@@ -637,7 +1008,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     @objc private func manualCheck() {
-        statusItems.keys.forEach(measure)
+        sortedMetrics.forEach(measure)
     }
 
     @objc private func quitApp() {
@@ -678,19 +1049,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         switch metric {
         case .hdd:
             hddReading = readDisk()
+            if let reading = hddReading {
+                diskLog.record(reading.availableGB, at: Date().timeIntervalSince1970)
+            }
             update(.hdd)
         case .ram:
             ramReading = readMemory()
+            addToHistory(.ram, ramReading?.usedPercent)
             update(.ram)
         case .cpu:
             // nil means "no new sample yet": keep showing the last value.
             if let usage = cpuSampler.sample() {
                 cpuReading = usage
+                addToHistory(.cpu, usage)
                 update(.cpu)
             }
         case .temp:
             readTemperature()
         }
+    }
+
+    private func addToHistory(_ metric: Metric, _ value: Double?) {
+        guard let value else { return }
+        history[metric, default: MetricHistory()].add(value, at: Date().timeIntervalSince1970)
     }
 
     private func readDisk() -> CapacityReading? {
@@ -737,7 +1118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             availableGB: (total - used) / gib,
             totalGB: total / gib,
             usedPercent: used / total * 100.0,
-            pressure: memoryPressure()
+            pressure: memoryPressure(),
+            swapUsedGB: swapUsedGB()
         )
     }
 
@@ -746,6 +1128,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         var size = MemoryLayout<Int32>.size
         guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { return nil }
         return MemoryPressure(rawValue: level)
+    }
+
+    private func swapUsedGB() -> Double? {
+        var usage = xsw_usage()
+        var size = MemoryLayout<xsw_usage>.size
+        guard sysctlbyname("vm.swapusage", &usage, &size, nil, 0) == 0 else { return nil }
+        return Double(usage.xsu_used) / 1_073_741_824.0
     }
 
     private func readTemperature() {
@@ -757,7 +1146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.tempReadPending = false
-                guard self.statusItems[.temp] != nil else { return }   // hidden during the read
+                guard self.activeMetrics.contains(.temp) else { return }   // hidden during the read
                 self.tempChecked = true
                 self.tempReading = temperature
                 if let temperature {
@@ -768,6 +1157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                     self.tempHistory = []
                     self.tempSmoothed = nil
                 }
+                self.addToHistory(.temp, temperature?.celsius)
                 self.update(.temp)
             }
         }
@@ -785,8 +1175,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     /// After a new reading: redraw, then check for an alert. A settings change only redraws.
     private func update(_ metric: Metric) {
         let display = makeDisplay(for: metric)
+        if display.level == .warning || display.level == .critical {
+            problemVisibleUntil[metric] = ProcessInfo.processInfo.systemUptime + Self.problemHoldTime
+        }
         render(metric, display)
         checkAlert(metric, display)
+        refreshPanel()
     }
 
     private func render(_ metric: Metric) {
@@ -794,8 +1188,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     private func render(_ metric: Metric, _ display: Display) {
+        if combinedItem != nil {
+            renderCombined()
+            return
+        }
         guard let button = statusItems[metric]?.button else { return }
         setButtonTitle(button, metric: metric, text: display.text, level: display.level, tooltip: display.tooltip)
+    }
+
+    /// Draws all values (or only the problems) into one image, which is narrower than separate items.
+    private func renderCombined() {
+        guard let button = combinedItem?.button else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        var parts: [(metric: Metric, display: Display)] = sortedMetrics.map { ($0, makeDisplay(for: $0)) }
+        let tooltip = parts.map { "\($0.metric.fullName): \($0.display.text)" }.joined(separator: "\n")
+        if button.toolTip != tooltip { button.toolTip = tooltip }
+        if DisplayMode.current == .problems {
+            parts = parts.filter {
+                $0.display.level == .warning || $0.display.level == .critical || now < problemVisibleUntil[$0.metric] ?? 0
+            }
+        }
+
+        let key = "items " + parts.map { "\($0.metric.rawValue) \($0.display.text) \($0.display.level)" }.joined(separator: ",")
+        guard key != renderedCombined else { return }
+        renderedCombined = key
+        button.setAccessibilityLabel(parts.isEmpty ? "System Monitor, no problems" : parts.map { part in
+            let state = part.display.level == .warning ? ", warning" : part.display.level == .critical ? ", critical" : ""
+            return "\(part.metric.fullName) \(part.display.text)\(state)"
+        }.joined(separator: "; "))
+
+        if parts.isEmpty {
+            let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+            button.image = NSImage(systemSymbolName: "gauge.medium", accessibilityDescription: "System Monitor")?.withSymbolConfiguration(config)
+        } else {
+            button.image = Self.combinedImage(parts.map { ($0.metric, $0.display.text.replacingOccurrences(of: " GB", with: "G"), $0.display.level) })
+        }
+    }
+
+    private static func combinedImage(_ parts: [(metric: Metric, text: String, level: Level)]) -> NSImage {
+        let gap: CGFloat = 9
+        let isColored = parts.contains { $0.level == .warning || $0.level == .critical }
+        let cells = parts.map { part -> (icon: NSImage?, text: NSAttributedString, size: NSSize, color: NSColor) in
+            let color: NSColor
+            switch part.level {
+            case .warning: color = LevelColor.warning
+            case .critical: color = LevelColor.critical
+            case .normal, .unavailable: color = isColored ? .labelColor : .black
+            }
+            let text = NSAttributedString(string: part.text, attributes: [.font: font, .foregroundColor: color])
+            return (icon(for: part.metric, level: part.level), text, text.size(), color)
+        }
+        let widths = cells.map { ceil(($0.icon?.size.width ?? 0) + $0.size.width) }
+        let height: CGFloat = 18
+        let image = NSImage(size: NSSize(width: widths.reduce(0, +) + gap * CGFloat(cells.count - 1), height: height), flipped: false) { _ in
+            var x: CGFloat = 0
+            for (cell, width) in zip(cells, widths) {
+                if let icon = cell.icon, let context = NSGraphicsContext.current?.cgContext {
+                    let rect = NSRect(x: x, y: (height - icon.size.height) / 2, width: icon.size.width, height: icon.size.height)
+                    // The layer keeps the tint on the icon and off the menu bar behind it.
+                    context.beginTransparencyLayer(auxiliaryInfo: nil)
+                    icon.draw(in: rect)
+                    cell.color.set()
+                    rect.fill(using: .sourceAtop)
+                    context.endTransparencyLayer()
+                }
+                cell.text.draw(at: NSPoint(x: x + (cell.icon?.size.width ?? 0), y: (height - cell.size.height) / 2))
+                x += width + gap
+            }
+            return true
+        }
+        // Without problems the menu bar tints the image itself. With problems it is drawn again for
+        // each appearance, so the colors fit light and dark menu bars.
+        image.isTemplate = !isColored
+        image.cacheMode = .never
+        return image
     }
 
     private func makeDisplay(for metric: Metric) -> Display {
@@ -840,15 +1306,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                 display.tooltip = "No CPU temperature sensor found"
                 break
             }
-            display.text = String(format: "%.0f°C", celsius)
+            display.text = Temperature.text(celsius)
             display.level = levelRising(celsius, warningKey: "tempThresholdWarning", criticalKey: "tempThresholdCritical", limit: 130)
-            display.alert = String(format: "CPU temperature has stayed critical (now %.0f°C).", celsius)
-            display.tooltip = String(format: "Average of %d active CPU sensors, last %d readings\nNow: %.0f°C, hottest sensor: %.0f°C (%@)",
-                                     temperature.sensorCount, tempHistory.count, temperature.celsius, temperature.hottest, temperature.hottestKey)
+            display.alert = "CPU temperature has stayed critical (now \(Temperature.text(celsius)))."
+            display.tooltip = "Average of \(temperature.sensorCount) active CPU sensors, last \(tempHistory.count) readings\n"
+                + "Now: \(Temperature.text(temperature.celsius)), hottest sensor: \(Temperature.text(temperature.hottest)) (\(temperature.hottestKey))"
             let thermalState = ProcessInfo.processInfo.thermalState
             if thermalState == .serious || thermalState == .critical {
                 display.level = .critical
-                display.alert = String(format: "macOS reports serious heat and may slow down your Mac (CPU now %.0f°C).", celsius)
+                display.alert = "macOS reports serious heat and may slow down your Mac (CPU now \(Temperature.text(celsius)))."
                 display.tooltip += "\nmacOS reports serious heat"
             }
         }
@@ -945,8 +1411,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     private func checkAlert(_ metric: Metric, _ display: Display) {
         let now = ProcessInfo.processInfo.systemUptime
         let shouldSend = alertTrackers[metric, default: AlertTracker()]
-            .update(isCritical: display.level == .critical, now: now, sustain: Self.alertSustain(for: metric))
-        if shouldSend {
+            .update(isCritical: display.level == .critical, now: now, sustain: UserDefaults.standard.double(forKey: metric.alertDelayKey))
+        // While alerts are off or snoozed nothing is marked as sent: a problem that is still there alerts afterwards.
+        if shouldSend, UserDefaults.standard.bool(forKey: metric.alertEnabledKey), snoozedUntil == nil {
             alertTrackers[metric]?.markSent()
             sendCriticalNotification(metric, message: display.alert)
         }
