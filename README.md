@@ -11,11 +11,16 @@ A lightweight, high-performance macOS utility designed for real-time storage, me
   - 🔴 **Critical (Red, with a filled triangle)**: Past the Critical threshold.
 - **Customizable Settings**: A user interface (accessible via preferences) to adjust the Warning and Critical thresholds for HDD, RAM, CPU, and TEMP.
 - **Display Modes**: Toggle between showing available GB or used percentage for HDD and RAM. Each mode has its own thresholds (available GB, or used %).
+- **Menu Details**: Each menu shows the current values, a graph of the last hour (storage: the last 7 days), memory pressure, swap, load and thermal state.
+- **Top Processes**: The CPU, TEMP and RAM menus list the five processes that use the most CPU or memory, with a link to Activity Monitor. `/usr/bin/top` supplies the list and runs only while a menu is open.
+- **Disk Trend**: The HDD menu compares the available space with yesterday and last week.
+- **Menu Bar Modes**: Separate items, one combined item, or only problems (one small icon until a value passes its Warning limit).
+- **°C or °F**, and a button that resets all settings.
 - **Tooltips**: Hover an indicator for details (total capacity, memory pressure, the hottest CPU sensor).
 - **Configurable Polling**: Adjustable refresh intervals for each metric (HDD, RAM, CPU, TEMP).
 - **Launch at Login**: Optional automatic startup on boot via macOS Login Items.
 - **Visibility Toggles**: Independently show or hide indicators. Hiding an indicator from its menu removes it; hiding the last indicator exits the app (it is visible again on the next launch).
-- **Automated Alerts**: Uses macOS native notifications when a metric stays in the Critical range: storage at once, memory after 10 seconds, CPU and temperature after 30 seconds. One problem sends one alert. The next alert for the same metric is possible after it has been out of the Critical range for 5 minutes.
+- **Automated Alerts**: Uses macOS native notifications when a metric stays in the Critical range: storage at once, memory after 10 seconds, CPU and temperature after 30 seconds. You can change the time or turn alerts off for each metric, and snooze all alerts from the menu. One problem sends one alert. The next alert for the same metric is possible after it has been out of the Critical range for 5 minutes.
 - **Safe Settings**: Numbers are saved when you finish editing. Preferences tells you when the Critical and Warning limits are the wrong way around.
 - **Low Resource Usage**: Built natively in Swift. About 17 MB after launch; opening Preferences the first time adds about 12 MB (SwiftUI), and the menu about 3–5 MB. The menu bar is redrawn only when a value changes, and timers allow macOS to group wake-ups. Default polling: storage every 5 minutes, memory every 5 seconds, CPU every 2 seconds, temperature every 5 seconds.
 
@@ -58,4 +63,7 @@ To keep a launcher in the Dock, drag `System_Monitor.app` from Finder to the app
 - `smc_reader.swift`: Self-contained SMC (System Management Controller) reader that communicates with the `AppleSMC` kernel extension via IOKit. Discovers the CPU temperature sensors of the Mac it runs on and returns their average and the hottest one. Decodes the `flt` (Apple Silicon) and `sp78` (Intel) data types.
 - `build.sh`: A shell script that acts as the compilation pipeline to package the Swift files into a proper macOS `.app` bundle.
 - `alerts.swift`: Decides when a critical value sends a notification.
+- `history.swift`: The one-hour history and the hourly disk log (`~/Library/Application Support/com.draganov.systemmonitor/disk-history.json`, 30 days).
+- `processes.swift`: Reads the top processes.
+- `menu_panel.swift`: The details and graph at the top of each menu.
 - `number_field.swift`: The number field used in Preferences.
