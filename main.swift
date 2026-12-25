@@ -3,13 +3,15 @@ import AppKit
 import UserNotifications
 import ServiceManagement
 
+/// Plain AppKit start. A SwiftUI `Settings` scene would add its own empty window on Cmd+,.
 @main
-struct SystemMonitorApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    var body: some Scene {
-        Settings {
-            EmptyView()
-        }
+enum SystemMonitorApp {
+    private static let delegate = AppDelegate()
+
+    static func main() {
+        let app = NSApplication.shared
+        app.delegate = delegate
+        app.run()
     }
 }
 
@@ -64,19 +66,24 @@ private let thresholdKeys = [
     "cpuThresholdWarning", "cpuThresholdCritical", "tempThresholdWarning", "tempThresholdCritical",
 ]
 
+/// The RAM limits scale with the installed memory: 4.0 / 1.5 GB on a 24 GB Mac.
+private let installedRAMGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+private let defaultRAMWarningGB = (installedRAMGB / 6.0 * 10).rounded() / 10
+private let defaultRAMCriticalGB = (installedRAMGB / 16.0 * 10).rounded() / 10
+
 private let defaultSettings: [String: Any] = [
     "thresholdWarning": 20.0,
     "thresholdCritical": 5.0,
     "hddPercentWarning": 90.0,
     "hddPercentCritical": 97.0,
-    "ramThresholdWarning": 4.0,
-    "ramThresholdCritical": 1.5,
+    "ramThresholdWarning": defaultRAMWarningGB,
+    "ramThresholdCritical": defaultRAMCriticalGB,
     "ramPercentWarning": 85.0,
     "ramPercentCritical": 95.0,
     "cpuThresholdWarning": 80.0,
     "cpuThresholdCritical": 95.0,
     "tempThresholdWarning": 80.0,
-    "tempThresholdCritical": 95.0,
+    "tempThresholdCritical": 90.0,
     "showHDDIndicator": true,
     "showRAMIndicator": true,
     "showCPUIndicator": true,
@@ -104,20 +111,6 @@ private struct SettingsSnapshot: Equatable {
             thresholds: thresholdKeys.map { defaults.double(forKey: $0) },
             showUsedPercent: defaults.bool(forKey: "showUsedPercent")
         )
-    }
-}
-
-final class DecimalFormatter: NumberFormatter, @unchecked Sendable {
-    static let shared = DecimalFormatter()
-
-    override init() {
-        super.init()
-        self.numberStyle = .decimal
-        self.minimumFractionDigits = 0
-        self.maximumFractionDigits = 1
-    }
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
     }
 }
 
@@ -156,8 +149,8 @@ struct SettingsView: View {
     @AppStorage("hddPercentWarning") private var hddWarningPercent: Double = 90.0
     @AppStorage("hddPercentCritical") private var hddCriticalPercent: Double = 97.0
 
-    @AppStorage("ramThresholdWarning") private var ramWarningGB: Double = 4.0
-    @AppStorage("ramThresholdCritical") private var ramCriticalGB: Double = 1.5
+    @AppStorage("ramThresholdWarning") private var ramWarningGB: Double = defaultRAMWarningGB
+    @AppStorage("ramThresholdCritical") private var ramCriticalGB: Double = defaultRAMCriticalGB
     @AppStorage("ramPercentWarning") private var ramWarningPercent: Double = 85.0
     @AppStorage("ramPercentCritical") private var ramCriticalPercent: Double = 95.0
 
@@ -165,7 +158,7 @@ struct SettingsView: View {
     @AppStorage("cpuThresholdCritical") private var cpuThresholdCritical: Double = 95.0
 
     @AppStorage("tempThresholdWarning") private var tempThresholdWarning: Double = 80.0
-    @AppStorage("tempThresholdCritical") private var tempThresholdCritical: Double = 95.0
+    @AppStorage("tempThresholdCritical") private var tempThresholdCritical: Double = 90.0
 
     @AppStorage("showHDDIndicator") private var showHDDIndicator: Bool = true
     @AppStorage("showRAMIndicator") private var showRAMIndicator: Bool = true
@@ -180,6 +173,9 @@ struct SettingsView: View {
     @AppStorage("tempPollInterval") private var tempPollInterval: Double = 5.0
 
     @ObservedObject var status: SystemStatus
+
+    private static let ramNote = "Little available memory is normal on macOS. RAM becomes critical only when macOS also reports memory pressure."
+    private static let tempNote = "TEMP is also critical when macOS reports serious heat."
 
     private var visibleCount: Int {
         [showHDDIndicator, showRAMIndicator, showCPUIndicator, showTempIndicator].filter { $0 }.count
@@ -198,38 +194,49 @@ struct SettingsView: View {
             .disabled(isOn.wrappedValue && visibleCount == 1)
     }
 
-    private func thresholdRow(color: Color, label: String, value: Binding<Double>) -> some View {
+    private func thresholdRow(color: NSColor, label: String, title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         HStack {
-            Circle().fill(color).frame(width: 10, height: 10)
+            Circle().fill(Color(nsColor: color)).frame(width: 10, height: 10)
             Text(label)
             Spacer()
-            TextField("", value: value, formatter: DecimalFormatter.shared)
-                .textFieldStyle(.roundedBorder)
+            NumberField(value: value, range: range, label: "\(title), \(label)")
                 .frame(width: 70)
-                .multilineTextAlignment(.trailing)
         }
     }
 
-    private func thresholdSection(_ title: String, warning: Binding<Double>, critical: Binding<Double>) -> some View {
-        VStack(alignment: .leading, spacing: 15) {
+    /// `lowIsBad`: available GB, where the critical limit must be below the warning limit.
+    private func thresholdSection(_ title: String, warning: Binding<Double>, critical: Binding<Double>,
+                                  range: ClosedRange<Double>, lowIsBad: Bool = false, note: String? = nil) -> some View {
+        let isInverted = lowIsBad ? critical.wrappedValue > warning.wrappedValue : critical.wrappedValue < warning.wrappedValue
+        return VStack(alignment: .leading, spacing: 15) {
             Text(title)
                 .font(.headline)
             VStack(alignment: .leading, spacing: 10) {
-                thresholdRow(color: .yellow.opacity(0.70), label: "Warning:", value: warning)
-                thresholdRow(color: .red.opacity(0.70), label: "Critical:", value: critical)
+                thresholdRow(color: LevelColor.warning, label: "Warning:", title: title, value: warning, range: range)
+                thresholdRow(color: LevelColor.critical, label: "Critical:", title: title, value: critical, range: range)
+                if isInverted {
+                    Text("Critical should be \(lowIsBad ? "below" : "above") Warning. Until you change it, both use \(NumberField.string(warning.wrappedValue)).")
+                        .font(.caption)
+                        .foregroundColor(Color(nsColor: LevelColor.critical))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.horizontal, 5)
         }
     }
 
-    private func intervalRow(label: String, value: Binding<Double>) -> some View {
+    private func intervalRow(_ metric: Metric, value: Binding<Double>) -> some View {
         HStack {
-            Text(label)
+            Text("\(metric.rawValue):")
             Spacer()
-            TextField("s", value: value, formatter: DecimalFormatter.shared)
-                .textFieldStyle(.roundedBorder)
+            NumberField(value: value, range: metric.minimumPollInterval...86_400, label: "\(metric.rawValue) polling interval")
                 .frame(width: 70)
-                .multilineTextAlignment(.trailing)
         }
     }
 
@@ -285,32 +292,32 @@ struct SettingsView: View {
                 Divider()
 
                 if showUsedPercent {
-                    thresholdSection("HDD Thresholds (Used %)", warning: $hddWarningPercent, critical: $hddCriticalPercent)
+                    thresholdSection("HDD Thresholds (Used %)", warning: $hddWarningPercent, critical: $hddCriticalPercent, range: 0...100)
                     Divider()
-                    thresholdSection("RAM Thresholds (Used %)", warning: $ramWarningPercent, critical: $ramCriticalPercent)
+                    thresholdSection("RAM Thresholds (Used %)", warning: $ramWarningPercent, critical: $ramCriticalPercent, range: 0...100, note: Self.ramNote)
                 } else {
-                    thresholdSection("HDD Thresholds (Available GB)", warning: $hddWarningGB, critical: $hddCriticalGB)
+                    thresholdSection("HDD Thresholds (Available GB)", warning: $hddWarningGB, critical: $hddCriticalGB, range: 0...100_000, lowIsBad: true)
                     Divider()
-                    thresholdSection("RAM Thresholds (Available GB)", warning: $ramWarningGB, critical: $ramCriticalGB)
+                    thresholdSection("RAM Thresholds (Available GB)", warning: $ramWarningGB, critical: $ramCriticalGB, range: 0...installedRAMGB, lowIsBad: true, note: Self.ramNote)
                 }
 
                 Divider()
 
-                thresholdSection("CPU Thresholds (Usage %)", warning: $cpuThresholdWarning, critical: $cpuThresholdCritical)
+                thresholdSection("CPU Thresholds (Usage %)", warning: $cpuThresholdWarning, critical: $cpuThresholdCritical, range: 0...100)
 
                 Divider()
 
-                thresholdSection("TEMP Thresholds (°C, average of active CPU cores)", warning: $tempThresholdWarning, critical: $tempThresholdCritical)
+                thresholdSection("TEMP Thresholds (°C, average of active CPU cores)", warning: $tempThresholdWarning, critical: $tempThresholdCritical, range: 0...130, note: Self.tempNote)
 
                 Divider()
 
                 Text("Polling Intervals (seconds)")
                     .font(.headline)
                 VStack(alignment: .leading, spacing: 10) {
-                    intervalRow(label: "HDD:", value: $hddPollInterval)
-                    intervalRow(label: "RAM:", value: $ramPollInterval)
-                    intervalRow(label: "CPU:", value: $cpuPollInterval)
-                    intervalRow(label: "TEMP:", value: $tempPollInterval)
+                    intervalRow(.hdd, value: $hddPollInterval)
+                    intervalRow(.ram, value: $ramPollInterval)
+                    intervalRow(.cpu, value: $cpuPollInterval)
+                    intervalRow(.temp, value: $tempPollInterval)
                 }
                 .padding(.horizontal, 5)
             }
@@ -330,7 +337,39 @@ struct CapacityReading {
     let availableGB: Double
     let totalGB: Double
     let usedPercent: Double
-    var pressure: String?
+    var pressure: MemoryPressure?
+}
+
+/// `kern.memorystatus_vm_pressure_level`, the state behind the color in Activity Monitor.
+enum MemoryPressure: Int32 {
+    case normal = 1, warning = 2, critical = 4
+
+    var name: String {
+        switch self {
+        case .normal: return "Normal"
+        case .warning: return "Warning"
+        case .critical: return "Critical"
+        }
+    }
+}
+
+enum Level: Int {
+    case unavailable, normal, warning, critical
+}
+
+/// Solid colors with enough contrast (4.5:1 or more) on light and dark menu bars.
+enum LevelColor {
+    static let warning = dynamic(light: NSColor(srgbRed: 0.52, green: 0.32, blue: 0.0, alpha: 1),
+                                 dark: NSColor(srgbRed: 1.0, green: 0.80, blue: 0.25, alpha: 1))
+    static let critical = dynamic(light: NSColor(srgbRed: 0.72, green: 0.08, blue: 0.08, alpha: 1),
+                                  dark: NSColor(srgbRed: 1.0, green: 0.55, blue: 0.50, alpha: 1))
+
+    private static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark])
+                .map { $0 == .darkAqua || $0 == .vibrantDark } == true ? dark : light
+        }
+    }
 }
 
 /// Measures total CPU usage from the per-core tick counters between two samples.
@@ -386,14 +425,9 @@ final class CPUSampler {
 }
 
 // MARK: - Main Application Delegate
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private enum Level {
-        case normal, warning, critical, unavailable
-    }
-
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-    private static let colorWarning = NSColor(srgbRed: 0.90, green: 0.65, blue: 0.0, alpha: 0.70)
-    private static let colorCritical = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.25, alpha: 0.70)
+    private static let additionalIconSpacing: CGFloat = 5
 
     private var statusItems: [Metric: NSStatusItem] = [:]
     private var timers: [Metric: Timer] = [:]
@@ -404,7 +438,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isApplyingSettings = false
     private var settingsChangedAgain = false
 
-    private var lastAlertTimes: [Metric: Date] = [:]
+    private var alertTrackers: [Metric: AlertTracker] = [:]
+
+    /// How long a metric must stay critical before it sends an alert.
+    private static func alertSustain(for metric: Metric) -> TimeInterval {
+        switch metric {
+        case .hdd: return 0
+        case .ram: return 10
+        case .cpu, .temp: return 30
+        }
+    }
 
     private let host = mach_host_self()
     private let cpuSampler = CPUSampler()
@@ -423,9 +466,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var tempHistory: [Double] = []
     private var tempSmoothed: Double?
     private static let tempSmoothingReadings = 3
-    /// Critical readings in a row. One short core burst must not send an alert.
-    private var tempCriticalCount = 0
-    private static let tempAlertReadings = 3
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let defaults = UserDefaults.standard
@@ -437,10 +477,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Metric.allCases.forEach { defaults.set(true, forKey: $0.showKey) }
         }
 
+        NSApp.mainMenu = makeMainMenu()
+
+        UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
 
         applySettings()
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: UserDefaults.didChangeNotification, object: nil)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        settingsWindow?.makeFirstResponder(nil)   // save a number that is still being edited
+    }
+
+    /// Not visible (the app has no Dock icon), but it gives the settings window its keyboard shortcuts.
+    private func makeMainMenu() -> NSMenu {
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Preferences", action: #selector(openSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        appMenu.addItem(withTitle: "Quit", action: #selector(quitApp), keyEquivalent: "q").target = self
+
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let main = NSMenu()
+        for submenu in [appMenu, editMenu] {
+            let item = NSMenuItem()
+            item.submenu = submenu
+            main.addItem(item)
+        }
+        return main
     }
 
     // MARK: - Settings
@@ -490,6 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 NSStatusBar.system.removeStatusItem(item)
             }
             rendered[metric] = nil
+            clearReading(metric)
         }
 
         for metric in visible where statusItems[metric] == nil {
@@ -500,10 +571,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item.button?.imagePosition = .imageLeading
             item.button?.title = metric.placeholder
             statusItems[metric] = item
-            if metric == .cpu {
-                cpuSampler.reset()
-            }
             measure(metric)
+        }
+    }
+
+    /// An indicator that is shown again must not start with an old value.
+    private func clearReading(_ metric: Metric) {
+        alertTrackers[metric] = nil
+        switch metric {
+        case .hdd: hddReading = nil
+        case .ram: ramReading = nil
+        case .cpu:
+            cpuReading = nil
+            cpuSampler.reset()
+        case .temp:
+            tempReading = nil
+            tempHistory = []
+            tempSmoothed = nil
+            tempChecked = false
         }
     }
 
@@ -579,6 +664,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        settingsWindow?.makeFirstResponder(nil)   // save a number that is still being edited
         // Free the SwiftUI view graph when the window closes; it is rebuilt on the next open.
         DispatchQueue.main.async {
             self.settingsWindow?.contentView = nil
@@ -592,15 +678,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         switch metric {
         case .hdd:
             hddReading = readDisk()
-            render(.hdd)
+            update(.hdd)
         case .ram:
             ramReading = readMemory()
-            render(.ram)
+            update(.ram)
         case .cpu:
             // nil means "no new sample yet": keep showing the last value.
             if let usage = cpuSampler.sample() {
                 cpuReading = usage
-                render(.cpu)
+                update(.cpu)
             }
         case .temp:
             readTemperature()
@@ -655,16 +741,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
     }
 
-    private func memoryPressure() -> String? {
+    private func memoryPressure() -> MemoryPressure? {
         var level: Int32 = 0
         var size = MemoryLayout<Int32>.size
         guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { return nil }
-        switch level {
-        case 1: return "Normal"
-        case 2: return "Warning"
-        case 4: return "Critical"
-        default: return nil
-        }
+        return MemoryPressure(rawValue: level)
     }
 
     private func readTemperature() {
@@ -676,6 +757,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.tempReadPending = false
+                guard self.statusItems[.temp] != nil else { return }   // hidden during the read
                 self.tempChecked = true
                 self.tempReading = temperature
                 if let temperature {
@@ -686,24 +768,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.tempHistory = []
                     self.tempSmoothed = nil
                 }
-                let critical = self.tempSmoothed.map {
-                    self.levelRising($0, warningKey: "tempThresholdWarning", criticalKey: "tempThresholdCritical", limit: 130) == .critical
-                } ?? false
-                self.tempCriticalCount = critical ? self.tempCriticalCount + 1 : 0
-                self.render(.temp)
+                self.update(.temp)
             }
         }
     }
 
     // MARK: - UI Updates
 
-    private func render(_ metric: Metric) {
-        guard let button = statusItems[metric]?.button else { return }
-
-        var text = metric.placeholder
+    private struct Display {
+        var text: String
         var level = Level.unavailable
         var tooltip = "Waiting for the first reading"
-        var alert: String?
+        var alert = ""
+    }
+
+    /// After a new reading: redraw, then check for an alert. A settings change only redraws.
+    private func update(_ metric: Metric) {
+        let display = makeDisplay(for: metric)
+        render(metric, display)
+        checkAlert(metric, display)
+    }
+
+    private func render(_ metric: Metric) {
+        render(metric, makeDisplay(for: metric))
+    }
+
+    private func render(_ metric: Metric, _ display: Display) {
+        guard let button = statusItems[metric]?.button else { return }
+        setButtonTitle(button, metric: metric, text: display.text, level: display.level, tooltip: display.tooltip)
+    }
+
+    private func makeDisplay(for metric: Metric) -> Display {
+        var display = Display(text: metric.placeholder)
 
         switch metric {
         case .hdd, .ram:
@@ -713,47 +809,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let (warningKey, criticalKey) = metric == .hdd
                     ? ("hddPercentWarning", "hddPercentCritical")
                     : ("ramPercentWarning", "ramPercentCritical")
-                text = String(format: "%.0f%%", reading.usedPercent)
-                level = levelRising(reading.usedPercent, warningKey: warningKey, criticalKey: criticalKey, limit: 100)
-                alert = String(format: "%@ usage has reached %.0f%%.", name, reading.usedPercent)
+                display.text = String(format: "%.0f%%", reading.usedPercent)
+                display.level = levelRising(reading.usedPercent, warningKey: warningKey, criticalKey: criticalKey, limit: 100)
+                display.alert = String(format: "%@ usage has reached %.0f%%.", name, reading.usedPercent)
             } else {
                 let (warningKey, criticalKey) = metric == .hdd
                     ? ("thresholdWarning", "thresholdCritical")
                     : ("ramThresholdWarning", "ramThresholdCritical")
-                text = String(format: "%.1f GB", reading.availableGB)
-                level = levelFalling(reading.availableGB, warningKey: warningKey, criticalKey: criticalKey)
-                alert = String(format: "Your available %@ has dropped to %.1f GB remaining.", name, reading.availableGB)
+                display.text = String(format: "%.1f GB", reading.availableGB)
+                display.level = levelFalling(reading.availableGB, warningKey: warningKey, criticalKey: criticalKey)
+                display.alert = String(format: "Your available %@ has dropped to %.1f GB remaining.", name, reading.availableGB)
             }
-            tooltip = String(format: "%.1f GB available of %.1f GB (%.0f%% used)", reading.availableGB, reading.totalGB, reading.usedPercent)
+            display.tooltip = String(format: "%.1f GB available of %.1f GB (%.0f%% used)", reading.availableGB, reading.totalGB, reading.usedPercent)
             if let pressure = reading.pressure {
-                tooltip += "\nMemory pressure: \(pressure)"
+                display.level = Self.memoryLevel(display.level, pressure: pressure)
+                display.alert += " Memory pressure: \(pressure.name)."
+                display.tooltip += "\nMemory pressure: \(pressure.name)"
             }
 
         case .cpu:
             guard let usage = cpuReading else { break }
-            text = String(format: "%.0f%%", usage)
-            level = levelRising(usage, warningKey: "cpuThresholdWarning", criticalKey: "cpuThresholdCritical", limit: 100)
-            alert = String(format: "CPU usage has reached %.0f%%.", usage)
-            tooltip = "Total CPU usage, all cores"
+            display.text = String(format: "%.0f%%", usage)
+            display.level = levelRising(usage, warningKey: "cpuThresholdWarning", criticalKey: "cpuThresholdCritical", limit: 100)
+            display.alert = String(format: "CPU usage has stayed critical (now %.0f%%).", usage)
+            display.tooltip = "Total CPU usage, all cores"
 
         case .temp:
             guard tempChecked else { break }
             guard let temperature = tempReading, let celsius = tempSmoothed else {
-                tooltip = "No CPU temperature sensor found"
+                display.tooltip = "No CPU temperature sensor found"
                 break
             }
-            text = String(format: "%.0f°C", celsius)
-            level = levelRising(celsius, warningKey: "tempThresholdWarning", criticalKey: "tempThresholdCritical", limit: 130)
-            if tempCriticalCount >= Self.tempAlertReadings {
-                alert = String(format: "CPU temperature has stayed critical for %d readings (now %.0f°C).", tempCriticalCount, celsius)
+            display.text = String(format: "%.0f°C", celsius)
+            display.level = levelRising(celsius, warningKey: "tempThresholdWarning", criticalKey: "tempThresholdCritical", limit: 130)
+            display.alert = String(format: "CPU temperature has stayed critical (now %.0f°C).", celsius)
+            display.tooltip = String(format: "Average of %d active CPU sensors, last %d readings\nNow: %.0f°C, hottest sensor: %.0f°C (%@)",
+                                     temperature.sensorCount, tempHistory.count, temperature.celsius, temperature.hottest, temperature.hottestKey)
+            let thermalState = ProcessInfo.processInfo.thermalState
+            if thermalState == .serious || thermalState == .critical {
+                display.level = .critical
+                display.alert = String(format: "macOS reports serious heat and may slow down your Mac (CPU now %.0f°C).", celsius)
+                display.tooltip += "\nmacOS reports serious heat"
             }
-            tooltip = String(format: "Average of %d active CPU core sensors, last %d readings\nNow: %.0f°C, hottest core: %.0f°C (%@)",
-                             temperature.sensorCount, tempHistory.count, temperature.celsius, temperature.hottest, temperature.hottestKey)
         }
+        return display
+    }
 
-        setButtonTitle(button, metric: metric, text: text, level: level, tooltip: tooltip)
-        if level == .critical, let alert {
-            sendCriticalNotification(metric, message: alert)
+    /// Low available memory alone is normal on macOS, so it gives a warning at most.
+    /// It is critical only together with memory pressure, or when macOS itself reports critical pressure.
+    private static func memoryLevel(_ level: Level, pressure: MemoryPressure) -> Level {
+        switch pressure {
+        case .normal: return level == .critical ? .warning : level
+        case .warning: return level == .critical ? .critical : .warning
+        case .critical: return .critical
         }
     }
 
@@ -778,11 +886,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Template image, so the menu bar tints it for light and dark mode.
-    private static func icon(for metric: Metric) -> NSImage? {
+    /// Warning and critical add a triangle, so the state does not depend on color alone.
+    private static func icon(for metric: Metric, level: Level = .normal) -> NSImage? {
         let config = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
-        let image = NSImage(systemSymbolName: metric.symbolName, accessibilityDescription: metric.rawValue)?
-            .withSymbolConfiguration(config)
-        image?.isTemplate = true
+        guard let symbol = NSImage(systemSymbolName: metric.symbolName, accessibilityDescription: metric.rawValue)?
+            .withSymbolConfiguration(config) else { return nil }
+        var badge: NSImage?
+        if level == .warning || level == .critical {
+            badge = NSImage(systemSymbolName: level == .critical ? "exclamationmark.triangle.fill" : "exclamationmark.triangle",
+                            accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        }
+        // Add space after the icon while leaving status-item margins to AppKit.
+        let badgeWidth = badge.map { $0.size.width + 3 } ?? 0
+        let height = max(symbol.size.height, badge?.size.height ?? 0)
+        let image = NSImage(size: NSSize(width: symbol.size.width + badgeWidth + additionalIconSpacing, height: height), flipped: false) { _ in
+            symbol.draw(in: NSRect(origin: NSPoint(x: 0, y: (height - symbol.size.height) / 2), size: symbol.size))
+            if let badge {
+                badge.draw(in: NSRect(origin: NSPoint(x: symbol.size.width + 3, y: (height - badge.size.height) / 2), size: badge.size))
+            }
+            return true
+        }
+        switch level {
+        case .warning: image.accessibilityDescription = "\(metric.rawValue), warning"
+        case .critical: image.accessibilityDescription = "\(metric.rawValue), critical"
+        case .normal, .unavailable: image.accessibilityDescription = metric.rawValue
+        }
+        image.isTemplate = true
         return image
     }
 
@@ -792,6 +921,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.toolTip = tooltip
         }
         if let last = rendered[metric], last.text == text, last.level == level { return }
+        if rendered[metric]?.level != level {
+            button.image = Self.icon(for: metric, level: level)
+        }
         rendered[metric] = (text, level)
 
         let color: NSColor
@@ -801,24 +933,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.font = Self.font
             button.title = text
             return
-        case .warning: color = Self.colorWarning
-        case .critical: color = Self.colorCritical
+        case .warning: color = LevelColor.warning
+        case .critical: color = LevelColor.critical
         case .unavailable: color = .secondaryLabelColor
         }
         button.attributedTitle = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: color])
     }
 
-    private func sendCriticalNotification(_ metric: Metric, message: String) {
-        let now = Date()
-        if let last = lastAlertTimes[metric], now.timeIntervalSince(last) < 3600 { return }
-        lastAlertTimes[metric] = now
+    // MARK: - Alerts
 
+    private func checkAlert(_ metric: Metric, _ display: Display) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldSend = alertTrackers[metric, default: AlertTracker()]
+            .update(isCritical: display.level == .critical, now: now, sustain: Self.alertSustain(for: metric))
+        if shouldSend {
+            alertTrackers[metric]?.markSent()
+            sendCriticalNotification(metric, message: display.alert)
+        }
+    }
+
+    private func sendCriticalNotification(_ metric: Metric, message: String) {
         let content = UNMutableNotificationContent()
         content.title = "Critical \(metric.rawValue) Warning"
         content.body = message
         content.sound = .default
 
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        UNUserNotificationCenter.current().add(request) { [weak self] error in
+            guard let error else { return }
+            print("Notification error: \(error)")
+            DispatchQueue.main.async {
+                self?.alertTrackers[metric]?.markFailed(now: ProcessInfo.processInfo.systemUptime)
+            }
+        }
+    }
+
+    /// Without this, macOS hides our alerts while the settings window is active.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
     }
 }

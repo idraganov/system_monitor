@@ -4,18 +4,19 @@ A lightweight, high-performance macOS utility designed for real-time storage, me
 
 ## Features
 
-- **Persistent Menu Bar Interfaces**: Separate text-based indicators residing in the macOS Menu Bar displaying real-time available storage, memory (in GB), CPU usage (in %), and CPU temperature (in °C).
+- **Persistent Menu Bar Interfaces**: Separate indicators (an icon and a value) in the macOS Menu Bar, displaying real-time available storage, memory (in GB), CPU usage (in %), and CPU temperature (in °C).
 - **Dynamic Text Coloring & Native Typography**: Indicator text uses a 12pt system font (optimized midway for readability and compact menu bar spacing) and dynamically shifts colors based on capacity/usage thresholds:
   - ⚪ **Optimal**: The standard menu bar text color (adapts to light and dark menu bars) within safe limits.
-  - 🟡 **Warning (Muted Yellow - 30% Transparency)**: Past the Warning threshold.
-  - 🔴 **Critical (Muted Red - 30% Transparency)**: Past the Critical threshold.
+  - 🟡 **Warning (Yellow, with a triangle)**: Past the Warning threshold.
+  - 🔴 **Critical (Red, with a filled triangle)**: Past the Critical threshold.
 - **Customizable Settings**: A user interface (accessible via preferences) to adjust the Warning and Critical thresholds for HDD, RAM, CPU, and TEMP.
 - **Display Modes**: Toggle between showing available GB or used percentage for HDD and RAM. Each mode has its own thresholds (available GB, or used %).
-- **Tooltips**: Hover an indicator for details (total capacity, memory pressure, the hottest CPU core).
+- **Tooltips**: Hover an indicator for details (total capacity, memory pressure, the hottest CPU sensor).
 - **Configurable Polling**: Adjustable refresh intervals for each metric (HDD, RAM, CPU, TEMP).
 - **Launch at Login**: Optional automatic startup on boot via macOS Login Items.
 - **Visibility Toggles**: Independently show or hide indicators. Hiding an indicator from its menu removes it; hiding the last indicator exits the app (it is visible again on the next launch).
-- **Automated Alerts**: Uses macOS native push notifications to warn you when storage, memory, CPU, or temperature crosses the Critical limit.
+- **Automated Alerts**: Uses macOS native notifications when a metric stays in the Critical range: storage at once, memory after 10 seconds, CPU and temperature after 30 seconds. One problem sends one alert. The next alert for the same metric is possible after it has been out of the Critical range for 5 minutes.
+- **Safe Settings**: Numbers are saved when you finish editing. Preferences tells you when the Critical and Warning limits are the wrong way around.
 - **Low Resource Usage**: Built natively in Swift. About 17 MB after launch; opening Preferences the first time adds about 12 MB (SwiftUI), and the menu about 3–5 MB. The menu bar is redrawn only when a value changes, and timers allow macOS to group wake-ups. Default polling: storage every 5 minutes, memory every 5 seconds, CPU every 2 seconds, temperature every 5 seconds.
 
 ## Technology Stack
@@ -31,9 +32,9 @@ A lightweight, high-performance macOS utility designed for real-time storage, me
 ## How the Values Are Measured
 
 - **HDD**: "Available for important usage" on the startup volume, the same value Finder shows. Unit: GB = 10⁹ bytes (like Finder).
-- **RAM**: Available = total − (app memory + wired + compressed), the same split as Activity Monitor. App memory is anonymous memory minus purgeable memory. Unit: GB = 2³⁰ bytes (like Activity Monitor).
+- **RAM**: Available = total − (app memory + wired + compressed), the same split as Activity Monitor. App memory is anonymous memory minus purgeable memory. Unit: GB = 2³⁰ bytes (like Activity Monitor). Little available memory is normal on macOS, so it gives a warning at most. RAM is critical when macOS also reports memory pressure. The default GB limits scale with the installed memory.
 - **CPU**: Busy share of all cores from the per-core tick counters between two polls.
-- **TEMP**: The average of the active CPU core sensors, smoothed over the last 3 readings. Sleeping cores read 0-5 °C and are skipped. The hottest single core is in the tooltip: it can jump 20-30 °C when one core wakes for a short task, so the app does not use it for the color or the alert. The critical alert fires only after 3 critical readings in a row. At first launch the app lists all SMC keys once (about 0.6 s, off the main thread) and keeps the CPU sensors this Mac has. On Apple Silicon it reads the per-core `Tp*`/`Te*`/`Tf*` keys and skips the per-cluster maximum keys (`Tpx*`/`Tex*`). On Intel it reads the `TC*` keys. Only tested on an M4 Pro. Different tools can show different CPU temperatures: Apple does not publish one official value.
+- **TEMP**: The average of the active CPU core sensors, smoothed over the last 3 readings. Sleeping cores read 0-5 °C and are skipped. The hottest single sensor is in the tooltip: it can jump 20-30 °C when one core wakes for a short task, so the app does not use it for the color or the alert. The default critical limit is 90 °C: on an M4 Pro the average stays at 80-86 °C under full load while single sensors pass 100 °C. TEMP is also critical when macOS reports a serious thermal state. At first launch the app lists all SMC keys once (about 0.6 s, off the main thread) and keeps the CPU sensors this Mac has. On Apple Silicon it reads the per-core `Tp*`/`Te*`/`Tf*` keys and skips the per-cluster maximum keys (`Tpx*`/`Tex*`). On Intel it reads the `TC*` keys. Only tested on an M4 Pro. Different tools can show different CPU temperatures: Apple does not publish one official value.
 
 ## How to Build and Run
 
@@ -56,4 +57,5 @@ To keep a launcher in the Dock, drag `System_Monitor.app` from Finder to the app
 - `main.swift`: Contains the core application delegate, the `SettingsView` built in SwiftUI, Mach kernel memory polling, CPU usage tracking, and notification logic.
 - `smc_reader.swift`: Self-contained SMC (System Management Controller) reader that communicates with the `AppleSMC` kernel extension via IOKit. Discovers the CPU temperature sensors of the Mac it runs on and returns their average and the hottest one. Decodes the `flt` (Apple Silicon) and `sp78` (Intel) data types.
 - `build.sh`: A shell script that acts as the compilation pipeline to package the Swift files into a proper macOS `.app` bundle.
-- `system_monitor_specs.md`: The project specifications and feature roadmap for the application.
+- `alerts.swift`: Decides when a critical value sends a notification.
+- `number_field.swift`: The number field used in Preferences.
