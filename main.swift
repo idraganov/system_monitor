@@ -392,6 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    private static let additionalIconSpacing: CGFloat = 5
     private static let colorWarning = NSColor(srgbRed: 0.90, green: 0.65, blue: 0.0, alpha: 0.70)
     private static let colorCritical = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.25, alpha: 0.70)
 
@@ -780,9 +781,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Template image, so the menu bar tints it for light and dark mode.
     private static func icon(for metric: Metric) -> NSImage? {
         let config = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
-        let image = NSImage(systemSymbolName: metric.symbolName, accessibilityDescription: metric.rawValue)?
-            .withSymbolConfiguration(config)
-        image?.isTemplate = true
+        guard let symbol = NSImage(systemSymbolName: metric.symbolName, accessibilityDescription: metric.rawValue)?
+            .withSymbolConfiguration(config) else { return nil }
+        // Add space after the icon while leaving status-item margins to AppKit.
+        let image = NSImage(size: NSSize(width: symbol.size.width + additionalIconSpacing,
+                                        height: symbol.size.height), flipped: false) { _ in
+            symbol.draw(in: NSRect(origin: .zero, size: symbol.size))
+            return true
+        }
+        image.accessibilityDescription = metric.rawValue
+        image.isTemplate = true
         return image
     }
 
